@@ -6,7 +6,10 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
+import {AppMenu} from 'resource:///org/gnome/shell/ui/appMenu.js';
+import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {PopupMenuManager} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const BAR_WIDTH = 56;
 // Clutter button numbers to the evdev codes the bar gets from Wayland.
@@ -64,6 +67,14 @@ export default class BloodTaskbar {
             this._hideSoon();
         });
         Main.layoutManager.addChrome(this._edge, {trackFullscreen: true});
+        // GNOME's own app menu. It points at this invisible line, which moves to the clicked icon.
+        this._anchor = new St.Widget({height: 1});
+        Main.uiGroup.add_child(this._anchor);
+        this._menu = new AppMenu(this._anchor, St.Side.LEFT, {favoritesSection: true, showSingleWindows: true});
+        this._menu.actor.hide();
+        Main.uiGroup.add_child(this._menu.actor);
+        new PopupMenuManager(this._anchor).addMenu(this._menu);
+        this._menu.connect('open-state-changed', (_m, open) => open || this._hideSoon());
         this._hideUbuntuDock();
 
         const sync = () => this._queueSync();
@@ -89,6 +100,8 @@ export default class BloodTaskbar {
         if (!this._enabled)
             return;
         this._enabled = false;
+        this._menu.destroy();
+        this._anchor.destroy();
         for (const source of [this._settings, this._favorites, this._tracker, global.display, global.workspace_manager,
             Main.layoutManager, Main.layoutManager.panelBox, Main.overview, Main.extensionManager, ...global.display.list_all_windows()])
             source.disconnectObject(this);
@@ -105,6 +118,7 @@ export default class BloodTaskbar {
         Main.overview.dash.set_height(-1);
         Main.overview.dash.show();
         this._restoreUbuntuDock();
+        this._menu = this._anchor = null;
         this._edge = this._strut = this._monitor = this._dbus = this._settings = this._tracker = this._favorites = null;
     }
 
@@ -137,6 +151,7 @@ export default class BloodTaskbar {
 
     // The overview hides every window, so the reserved strip shows a live copy of the bar meanwhile.
     _mirror(on) {
+        this._menu.close();
         this._edge.destroy_all_children();
         if (!on && this._pendingShow)
             this._show();
@@ -221,6 +236,8 @@ export default class BloodTaskbar {
             return;
         this._hideId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
             this._hideId = 0;
+            if (this._menu.isOpen)
+                return GLib.SOURCE_REMOVE; // closing it asks again
             const [px, py] = global.get_pointer();
             const {x, y, width, height} = this._window?.get_frame_rect() ?? {};
             if (!(px >= x && px < x + width && py >= y && py < y + height))
@@ -440,6 +457,19 @@ export default class BloodTaskbar {
         });
     }
 
+    // `key` is a window id, or a desktop id for a pinned app that is not running.
+    _openMenu(key, y) {
+        const win = this._sent.has(Number(key)) &&
+            global.display.list_all_windows().find(w => w.get_id() === Number(key));
+        const app = win ? this._tracker.get_window_app(win) : Shell.AppSystem.get_default().lookup_app(key);
+        if (!app)
+            return;
+        this._anchor.set_position(this._edge.x, this._edge.y + y * this._scale);
+        this._anchor.width = BAR_WIDTH * this._scale;
+        this._menu.setApp(app);
+        this._menu.open(BoxPointer.PopupAnimation.FULL);
+    }
+
     _command(line) {
         switch (line) {
         case 'H': return this._hideSoon();
@@ -448,6 +478,9 @@ export default class BloodTaskbar {
             return Main.overview.visible && Main.overview.dash.showAppsButton.checked
                 ? Main.overview.hide() : Main.overview.showApps();
         }
+        const [, key, y] = /^M\t([^\t]+)\t(\d{1,5})$/.exec(line) ?? [];
+        if (key)
+            return this._openMenu(key, Number(y));
         const [, verb, arg] = /^([AC](?=\t\d+$)|[LN])\t([^\t]+)$/.exec(line) ?? [];
         if (!verb)
             throw new Error(`not in the protocol: ${JSON.stringify(line.slice(0, 80))}`);

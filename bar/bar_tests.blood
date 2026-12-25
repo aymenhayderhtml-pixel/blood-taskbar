@@ -34,14 +34,16 @@ test "a running pinned app takes its pin's place" {
     let items = layout(m, 688)
     assert items.len() == 4
     assert items[0].kind is .Pin { .. }
-    assert command(m, items[1].kind, 272) == "A\t10\n"
-    assert command(m, items[2].kind, 274) == "C\t11\n"
-    assert command(m, items[0].kind, 272) == "L\ta.desktop\n"
-    assert command(m, items[0].kind, 273) == ""
+    assert command(m, items[1], 272) == "A\t10\n"
+    assert command(m, items[2], 274) == "C\t11\n"
+    assert command(m, items[0], 272) == "L\ta.desktop\n"
+    assert command(m, items[0], 273) == "M\ta.desktop\t24\n"
+    assert command(m, items[1], 273) == "M\t10\t72\n"
+    assert command(m, items[3], 273) == ""
     assert hit(items, 5.0) == 0
     assert hit(items, 400.0) == -1
     assert hit(items, 687.0) == 3
-    assert command(m, items[3].kind, 272) == "G\n"
+    assert command(m, items[3], 272) == "G\n"
 }
 
 test "many windows never overlap the status area" {
@@ -76,7 +78,20 @@ test "taps are queued, malformed ones ignored" {
 test "the settings window knows its close button, title bar and switch" {
     assert spot_at(370.0, 20.0, 380.0) == Spot.Close
     assert spot_at(100.0, 20.0, 380.0) == Spot.Drag
-    assert spot_at(100.0, 100.0, 380.0) == Spot.Always
-    assert spot_at(100.0, 160.0, 380.0) == Spot.Nothing
+    assert spot_at(100.0, 260.0, 380.0) == Spot.Always
+    assert spot_at(100.0, 100.0, 380.0) == Spot.Nothing
     assert spot_at(-1.0, -1.0, 380.0) == Spot.Nothing
+}
+
+test "usage is read from the kernel's text" {
+    let a = ticks("cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 1 1 1")
+    let b = ticks("cpu  130 0 70 940 60 0 0 0 0 0\n")
+    assert a.busy == 150 && a.total == 1000
+    assert cpu(a, b).percent == 25
+    assert cpu(Ticks { busy: 0, total: 0 }, b).percent == -1
+    assert cpu(b, a).percent == -1
+    assert ticks("junk").total == 0
+    let m = memory("MemTotal:       16777216 kB\nMemFree:  1 kB\nMemAvailable:   12582912 kB\n")
+    assert m.percent == 25 && m.text == "4.0 of 16.0 GB"
+    assert memory("").percent == -1
 }

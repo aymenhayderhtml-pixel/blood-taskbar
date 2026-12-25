@@ -65,7 +65,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, wl.Sys, Io }
                 for tap in m.taps {
                     pointer = tap.y
                     let at = hit(items, tap.y)
-                    if at >= 0 { send(command(m, items[at.to_u64()].kind, tap.button)) }
+                    if at >= 0 { send(command(m, items[at.to_u64()], tap.button)) }
                 }
                 m.taps.clear()
             }
@@ -99,7 +99,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, wl.Sys, Io }
                         let at = hit(items, pointer)
                         if down { pressed = at } else {
                             if at >= 0 && at == pressed {
-                                send(command(m, items[at.to_u64()].kind, button))
+                                send(command(m, items[at.to_u64()], button))
                             }
                             pressed = -1
                         }
@@ -120,7 +120,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, wl.Sys, Io }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, wl.Sys, Io } {
+    provide { std.sys.Host, wl.Sys, Io, Disk } {
         let args = std.os.args()
         if args.len() > 0 && args[0] == "window" { run_settings(args.len() < 2 || args[1] != "light") } else { run() }
     }

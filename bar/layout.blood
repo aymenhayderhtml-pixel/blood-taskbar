@@ -54,11 +54,22 @@ pub fn hit(items: Vec<Item>, y: f64) -> i32 {
 }
 
 /// The bridge command for a click, or "" when the button does nothing there.
-pub fn command(m: Model, kind: Kind, button: u32) -> str {
+pub fn command(m: Model, item: Item, button: u32) -> str {
     let left = button == 272
     let middle = button == 274
+    if button == 273 {
+        let mid = item.y + item.h / 2
+        return match item.kind {
+            .Start => ""
+            .Pin { app } => "M\t$app\t$mid\n"
+            .Task { win } => {
+                let id = m.wins[win].id.clone()
+                "M\t$id\t$mid\n"
+            }
+        }
+    }
     if !left && !middle { return "" }
-    match kind {
+    match item.kind {
         .Start => if left { "G\n" } else { "O\n" }
         .Pin { app } => if left { "L\t$app\n" } else { "N\t$app\n" }
         .Task { win } => {

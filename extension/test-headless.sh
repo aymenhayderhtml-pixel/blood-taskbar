@@ -121,6 +121,10 @@ js 'W("Launched").delete(0)' >/dev/null
 send "C\t$one"; check "all closed" is 'E._sent.size' 3
 : > "$T/in.log"
 send "L\ttest.win.desktop"; check "L launches" got '\ttest.win.desktop\tLaunched$'
+send "M\ttest.win.desktop\t24"; check "M opens the app's menu" is '[E._menu.isOpen, E._menu._app.id].join()' '"true,test.win.desktop"'
+js 'E._menu._toggleFavoriteItem.activate(null)' >/dev/null; check "unpin" got '^F\t$'
+send "M\t$(grep -P '\tLaunched$' "$T/in.log" | tail -1 | cut -f2)\t24"; check "M for a window" is '[E._menu.isOpen, E._menu._quitItem.visible].join()' '"true,true"'
+js 'E._menu._toggleFavoriteItem.activate(null)' >/dev/null; check "pin" got '^F\ttest.win.desktop$'
 send O; check "O opens the overview" is 'Main.overview.visible' true
 send O; check "O closes it" is 'Main.overview.visible' false
 send G; check "G opens the app grid" is 'Main.overview.dash.showAppsButton.checked' true

@@ -60,6 +60,7 @@ Extension to bar (stdin):
 Bar to extension (stdout):
 `A id` activate, or minimise when it is already focused; `C id` close; `L desktop_id` launch;
 `N desktop_id` new window; `O` overview; `G` app grid;
+`M id-or-desktop_id y` open the app menu beside that height;
 `H` the pointer left the bar, so it may hide.
 
 ## Status on 2026-12-25
@@ -72,6 +73,6 @@ status, because the top panel shows them.
 Not done yet, in suggested order:
 
 1. A day of real use on the live desktop; scale changes, lock and unlock, monitor hotplug, fullscreen.
-2. Right-click menu, and a second monitor.
+2. A second monitor.
 3. Translated app names.
 4. App tray (StatusNotifierItem), which needs a D-Bus client in Blood.

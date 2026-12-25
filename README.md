@@ -7,7 +7,7 @@ A light taskbar for GNOME 50 on Wayland, written in Blood 0.0.23. `PLAN.md` expl
     gnome-extensions enable blood-taskbar@local
 
 The app "Blood Taskbar" (press Super and type its name) turns the bar on, shows it and opens a small
-window. Its switch "Always show the taskbar" keeps the bar on screen and moves windows beside it.
+window. The window shows processor, memory and disk use, read once a second while it is open. Its switch "Always show the taskbar" keeps the bar on screen and moves windows beside it.
 Right-click the app for "Turn off".
 
 After the first login, `./install.sh` builds and restarts the bar with the new code: no new login.
@@ -25,6 +25,8 @@ it back. In the overview and app grid it is always shown and replaces GNOME's ow
 | Pinned app | Launch | New window |
 | Window | Switch to it, or minimise it | Close |
 
+Right-click an icon for its menu: windows, new window, pin or unpin, quit.
+
 Pinned apps are the favourites of the GNOME dash.
 
 Building needs Clang 16 or newer and the toolchain in `.toolchain/blood-0.0.23`, unpacked from the
@@ -35,3 +37,7 @@ Building needs Clang 16 or newer and the toolchain in `.toolchain/blood-0.0.23`,
     extension/test-pointer.sh out/taskbar shots       # auto-hide, overview and app, with a virtual mouse
     # what the running bar is doing right now:
     gdbus call --session -d org.gnome.Shell -o /local/BloodTaskbar -m local.BloodTaskbar.State
+
+## License
+
+MIT, see `LICENSE`.

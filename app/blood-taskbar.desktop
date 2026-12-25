@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Blood Taskbar
-Comment=Show the taskbar and its settings
-Keywords=dock;bar;panel;blood;taskbar;
+Comment=See what your PC is using, and set up the taskbar
+Keywords=dock;bar;panel;blood;taskbar;usage;cpu;memory;ram;disk;monitor;
 Icon=blood-taskbar
 Exec=open.sh
 StartupWMClass=blood-taskbar

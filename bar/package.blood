@@ -1,7 +1,7 @@
 Package {
     name: "bar"
     entry: "bar.main"
-    ffi: .Some { value: Ffi { symbols: ["poll", "read", "write"] } }
+    ffi: .Some { value: Ffi { symbols: ["poll", "read", "write", "statvfs"] } }
     deps: [
         Dep { name: "wl", allow_ffi: true }
         Dep { name: "draw" }
