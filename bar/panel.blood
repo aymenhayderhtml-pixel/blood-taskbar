@@ -182,9 +182,12 @@ pub fn Panel.paint(mut p: Panel, u: Usage, wide: bool, hover: Spot, w: i32, h: i
 priv fn Panel.basics(mut p: Panel, u: Usage, w: i32) needs { std.sys.Fs } {
     let c = p.colors
     p.sign(CHIP, 41, 100)
-    let _ = p.say(NORMAL, "CPU", TEXT, 86, 90, false, c.dim_text)
-    let _ = p.say(BIG, u.cpu.text, TEXT, 122, 90, false, c.fg)
-    let _ = p.say(SMALL, u.speed, TEXT, 147, 90, false, c.dim_text)
+    let _ = p.say(NORMAL, "CPU", TEXT, 82, 90, false, c.dim_text)
+    let _ = p.say(BIG, u.cpu.text, TEXT, 114, 90, false, c.fg)
+    let _ = p.say(SMALL, u.speed, TEXT, 135, 90, false, c.dim_text)
+    if u.heat > 0 {
+        let _ = p.say(SMALL, "Heat ${u.heat} \u{B0}C", TEXT, 155, 90, false, if u.heat >= 90 { c.warn } else { c.dim_text })
+    }
     p.graph(u.history, [], 176, 70, w - 176 - 54, 70)
     let _ = p.say(SMALL, "100%", w - 46, 80, 40, false, c.dim_text)
     let _ = p.say(SMALL, "50%", w - 46, 110, 40, false, c.dim_text)
@@ -260,18 +263,18 @@ priv fn Panel.graphs(mut p: Panel, u: Usage, x: i32) needs { std.sys.Fs } {
     let _ = p.say(SMALL, "Upload", left + 130, 568, 80, false, c.dim_text)
 }
 
-/// The right of the expanded window, 420 wide from `x`.
+/// The right of the expanded window, 360 wide from `x`.
 priv fn Panel.ram_list(mut p: Panel, u: Usage, x: i32) needs { std.sys.Fs } {
     let c = p.colors
     p.sign(LIST, x + 33, 76)
     let _ = p.say(STRONG, "Apps by RAM", x + 60, 82, 200, false, c.fg)
-    let _ = p.say(NORMAL, "RAM use", x + 404, 82, 100, true, c.dim_text)
+    let _ = p.say(NORMAL, "RAM use", x + 344, 82, 100, true, c.dim_text)
     if u.by_ram.is_empty() { let _ = p.say(NORMAL, "\u{2026}", x + 60, 118, 100, false, c.dim_text) }
     for i in 0..u.by_ram.len() {
         let y = 96 + i.to_i32() * 34
-        p.app(u.by_ram[i].id, x + LEFT, y, 142)
-        let _ = p.say(NORMAL, amount(u.by_ram[i].ram), x + 282, y + 22, 76, true, c.fg)
-        p.fill(x + 298, y + 12, 106, 9, share(u.by_ram[i].ram, u.by_ram[0].ram), 100, c.accent)
+        p.app(u.by_ram[i].id, x + LEFT, y, 122)
+        let _ = p.say(NORMAL, amount(u.by_ram[i].ram), x + 262, y + 22, 76, true, c.fg)
+        p.fill(x + 278, y + 12, 66, 9, share(u.by_ram[i].ram, u.by_ram[0].ram), 100, c.accent)
     }
 }
 
@@ -279,10 +282,8 @@ priv fn Panel.ram_list(mut p: Panel, u: Usage, x: i32) needs { std.sys.Fs } {
 priv fn Panel.facts(mut p: Panel, u: Usage) needs { std.sys.Fs } {
     let c = p.colors
     let swap = if u.swap.percent < 0 { "none" } else { u.swap.text.clone() }
-    let heat = if u.temperature.is_empty() { "\u{2026}" } else { u.temperature.clone() }
-    let facts: [(str, str, i32); 4] = [
-        ("CPU model", u.model.clone(), 20), ("CPU temperature", move heat, 560)
-        ("Swap", move swap, 790), ("PC on for", u.uptime.clone(), 1010)
+    let facts: [(str, str, i32); 3] = [
+        ("CPU model", u.model.clone(), 20), ("Swap", move swap, 600), ("PC on for", u.uptime.clone(), 900)
     ]
     for (name, value, x) in facts {
         let used = p.say(NORMAL, name, x, 617, 160, false, c.dim_text)

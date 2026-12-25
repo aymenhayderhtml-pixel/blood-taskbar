@@ -299,18 +299,20 @@ pub fn span(seconds: u64) -> str {
     if d > 0 { "$d d $h h" } else if h > 0 { "$h h $m min" } else { "$m min" }
 }
 
-/// The processor's temperature, like "62 \u{B0}C", or "" when it has no sensor we know.
-priv fn temperature() -> str needs { std.sys.Fs } {
+/// The file with the processor's temperature, or "" when it has no sensor we know.
+priv fn heat_file() -> str needs { std.sys.Fs } {
     for i in 0..32 {
         let zone = "/sys/class/thermal/thermal_zone$i"
         let kind = proc_text("$zone/type")
-        if kind.is_empty() { return "" }
-        if kind.trim() == "x86_pkg_temp" || kind.starts_with("cpu") {
-            let c = number(proc_text("$zone/temp").trim()) / 1000
-            return if c > 0 { "$c \u{B0}C" } else { "" }
-        }
+        if kind.trim() == "x86_pkg_temp" || kind.starts_with("cpu") { return "$zone/temp" }
     }
     ""
+}
+
+/// In degrees Celsius, 0 while not known.
+priv fn heat(file: str) -> i32 needs { std.sys.Fs } {
+    if file.is_empty() { return 0 }
+    std.num.min(number(proc_text(file).trim()) / 1000, 999).to_i32()
 }
 
 priv fn cpu_name() -> str needs { std.sys.Fs } {
@@ -334,6 +336,9 @@ priv const HISTORY: u64 = 60
 pub struct Usage {
     pub cpu: Meter
     pub speed: str
+    /// Processor temperature in degrees Celsius, 0 while not known.
+    pub heat: i32
+    priv heat_file: str
     /// The last minute, as shares from 0 to 1.
     pub history: Vec<f32>
     pub memory: Meter
@@ -353,7 +358,6 @@ pub struct Usage {
     pub up_history: Vec<f32>
     pub by_ram: Vec<AppTime>
     pub swap: Meter
-    pub temperature: str
     pub uptime: str
     pub model: str
     priv core_ticks: Vec<Ticks>
@@ -365,12 +369,14 @@ pub fn Usage.new(mut index: apps.Index) -> Usage needs { std.sys.Fs, Disk } {
     let first = ticks(stat)
     let folder = apps_folder()
     let times = app_times(folder, false, mut index)
+    let sensor = heat_file()
     Usage {
+        heat: heat(sensor), heat_file: move sensor
         cpu: cpu(first, first), speed: speed(), history: [], memory: ram(info), disk: disk()
         down: rate(0, 0), up: rate(0, 0), top: [], ticks: first
         traffic: traffic(proc_text("/proc/net/dev"), cards()), times: move times, folder: move folder
         cores: [], ram_history: [], down_history: [], up_history: [], by_ram: [], swap: swap(info)
-        temperature: "", uptime: "", model: cpu_name(), core_ticks: core_ticks(stat)
+        uptime: "", model: cpu_name(), core_ticks: core_ticks(stat)
     }
 }
 
@@ -390,6 +396,7 @@ pub fn Usage.read(mut u: Usage, ns: u64, wide: bool, mut index: apps.Index) need
         for i in 0..cores.len() { u.cores.push(cpu(u.core_ticks[i], cores[i]).percent) }
     }
     u.speed = speed()
+    u.heat = heat(u.heat_file)
     let info = proc_text("/proc/meminfo")
     u.memory = ram(info)
     keep(mut u.ram_history, std.num.max(u.memory.percent, 0).to_f32() / 100.0)
@@ -409,7 +416,6 @@ pub fn Usage.read(mut u: Usage, ns: u64, wide: bool, mut index: apps.Index) need
     if wide {
         u.by_ram = by_ram(times, 14)
         u.swap = swap(info)
-        u.temperature = temperature()
         u.uptime = span(number(proc_text("/proc/uptime").split(".")[0]))
     }
     u.core_ticks = move cores

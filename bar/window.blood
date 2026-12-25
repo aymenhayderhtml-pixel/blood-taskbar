@@ -2,7 +2,7 @@ namespace bar
 
 priv const SMALL_W: u32 = 420
 priv const SMALL_H: u32 = 590
-priv const WIDE_W: u32 = 1260
+priv const WIDE_W: u32 = 1200
 priv const WIDE_H: u32 = 640
 priv const SECOND: u64 = 1000000000
 

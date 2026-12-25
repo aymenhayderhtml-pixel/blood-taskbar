@@ -299,6 +299,10 @@ export default class BloodTaskbar {
             return;
         win._bloodWidth = r.width;
         const area = win.get_work_area_current_monitor();
+        // beside the bar, not under it
+        const bar = win.get_monitor() === Main.layoutManager.primaryIndex ? BAR_WIDTH * this._scale : 0;
+        area.x += bar;
+        area.width -= bar;
         win.move_frame(false, area.x + Math.max(0, Math.floor((area.width - r.width) / 2)),
             area.y + Math.max(0, Math.floor((area.height - r.height) / 2)));
     }
