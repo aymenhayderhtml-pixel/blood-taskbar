@@ -88,6 +88,10 @@ pub linear struct Window {
     priv scale: u32 = 120
     priv next_w: u32 = 0
     priv next_h: u32 = 0
+    /// The program chose the size, so sizes from the desktop are old ones coming back.
+    priv own_size: bool = false
+    priv room_w: u32 = 0
+    priv room_h: u32 = 0
     priv configured: bool = false
     /// The last Configure has been answered with a present.
     priv drawn: bool = false
@@ -168,11 +172,20 @@ pub fn Window.open(title: str, app_id: str, w: u32, h: u32) -> Window needs { Sy
 pub fn Window.resize(mut win: Window, w: u32, h: u32, mut out: Vec<Event>) needs { Sys }
     requires w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE
 {
+    win.own_size = true
     win.w = w
     win.h = h
     put(mut win.out, win.toplevel, 7, [w, h])
     put(mut win.out, win.toplevel, 8, [w, h])
     if win.configured { win.tell_size(mut out) }
+    win.flush()
+}
+
+/// The space for windows on this screen, 0 while not known.
+pub fn Window.bounds(win: Window) -> (u32, u32) { (win.room_w, win.room_h) }
+
+pub fn Window.minimize(mut win: Window) needs { Sys } {
+    put(mut win.out, win.toplevel, 13, [])
     win.flush()
 }
 
@@ -209,7 +222,7 @@ priv fn Window.bind(mut win: Window, g: Global, interface: str, version: u32) ->
 priv fn Window.create(mut win: Window, title: str, app_id: str) {
     let compositor = win.bind(win.g_compositor, "wl_compositor", 4)
     win.shm = win.bind(win.g_shm, "wl_shm", 1)
-    win.wm = win.bind(win.g_wm, "xdg_wm_base", 1)
+    win.wm = win.bind(win.g_wm, "xdg_wm_base", 4)
     win.seat = win.bind(win.g_seat, "wl_seat", 5)
     win.cursors = win.bind(win.g_cursor, "wp_cursor_shape_manager_v1", 1)
     let viewporter = win.bind(win.g_viewporter, "wp_viewporter", 1)
@@ -323,6 +336,9 @@ priv fn Window.handle(mut win: Window, m: Header, b: [u8], mut out: Vec<Event>) 
             win.next_h = arg(b, 1)?
         } else if m.op == 1 {
             out.push(.Close)
+        } else if m.op == 2 {
+            win.room_w = arg(b, 0)?
+            win.room_h = arg(b, 1)?
         }
     } else if m.id == win.xdg_surface {
         if m.op == 0 { win.configure(arg(b, 0)?, mut out) }
@@ -372,8 +388,8 @@ priv fn Window.tell_size(mut win: Window, mut out: Vec<Event>) {
 priv fn Window.configure(mut win: Window, serial: u32, mut out: Vec<Event>) {
     put(mut win.out, win.xdg_surface, 4, [serial])
     // Zero means the client chooses, which is the size it already has.
-    let w = if win.next_w == 0 || win.next_w > MAX_SIDE { win.w } else { win.next_w }
-    let h = if win.next_h == 0 || win.next_h > MAX_SIDE { win.h } else { win.next_h }
+    let w = if win.own_size || win.next_w == 0 || win.next_w > MAX_SIDE { win.w } else { win.next_w }
+    let h = if win.own_size || win.next_h == 0 || win.next_h > MAX_SIDE { win.h } else { win.next_h }
     let resized = w != win.w || h != win.h
     if resized {
         win.w = w

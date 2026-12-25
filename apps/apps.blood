@@ -22,6 +22,13 @@ priv struct ThemeDir {
     px: u32
 }
 
+/// Names and icons for groups of processes that have no `.desktop` file.
+priv const GROUPS: [(str, str, str); 3] = [
+    ("+desktop.desktop", "GNOME desktop", "user-desktop")
+    ("+system.desktop", "System services", "applications-system")
+    ("+other.desktop", "Other programs", "application-x-executable")
+]
+
 priv struct App {
     id: str
     name: str
@@ -111,6 +118,12 @@ priv fn Index.app(mut ix: Index, id: str) -> App needs { std.sys.Fs } {
                 read_desktop(path, mut app)
                 break
             }
+        }
+    }
+    for (group, name, icon) in GROUPS {
+        if group == id {
+            app.name = name.clone()
+            app.icon = icon.clone()
         }
     }
     if app.name.is_empty() { app.name = id.strip_suffix(".desktop") ?? id.clone() }

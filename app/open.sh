@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs when the app Blood Taskbar is opened: turns the bar on, shows it and opens the usage window.
+# Runs when the app Blood Monitor is opened: turns the bar on, shows it and opens the usage window.
 /usr/bin/gnome-extensions enable blood-taskbar@local
 # the bar needs a moment when it was off
 for _ in 1 2 3 4 5 6 7 8 9; do

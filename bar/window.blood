@@ -12,20 +12,30 @@ priv enum Spot {
     Nothing
     Drag
     Expand
+    Minimize
     Close
 }
 
 priv fn spot_at(x: f64, y: f64, w: f64) -> Spot {
     if x < 0.0 || y < 0.0 { return .Nothing }
-    if y < 52.0 { return if x >= w - 50.0 { .Close } else if x >= w - 92.0 { .Expand } else { .Drag } }
+    if y < 52.0 { return if x >= w - 50.0 { .Close } else if x >= w - 92.0 { .Minimize } else if x >= w - 134.0 { .Expand } else { .Drag } }
     .Nothing
 }
 
-/// The window of the app "Blood Taskbar".
+/// How much smaller than drawn the window must be to fit beside the bar, in 120ths. `have_w` and
+/// `have_h` are the free space on the screen, 0 while not known.
+priv fn fit(w: u32, h: u32, have_w: u32, have_h: u32) -> u32 {
+    if have_w <= WIDTH || have_h == 0 { return 120 }
+    let part = std.num.min((have_w - WIDTH) * 120 / w, have_h * 120 / h)
+    // below half size nothing can be read
+    std.num.clamp(part, 60, 120)
+}
+
+/// The window of the app "Blood Monitor".
 priv fn run_window(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, wl.Sys, Io, Disk } {
     let home = std.sys.Env.var("HOME") ?? ""
     let dirs = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
-    let win = try { wl.Window.open("Blood Taskbar settings", "blood-taskbar", SMALL_W, SMALL_H)? } catch {
+    let win = try { wl.Window.open("Blood Monitor", "blood-taskbar", SMALL_W, SMALL_H)? } catch {
         wl.OpenError { why } => {
             std.sys.Stdio.eprintln("taskbar: $why")
             return 1
@@ -33,8 +43,9 @@ priv fn run_window(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.St
     }
     let w: u32 = SMALL_W
     let h: u32 = SMALL_H
-    let panel = Panel.new(w, h, 120, dark, apps.Index.load(home, dirs))
+    let panel = Panel.new(w, h, 120, 120, dark, apps.Index.load(home, dirs))
     let wide = false
+    let part: u32 = 120
     let hover = Spot.Nothing
     let pressed = Spot.Nothing
     let dirty = false
@@ -55,7 +66,7 @@ priv fn run_window(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.St
             dirty = shown
         }
         if dirty {
-            panel.paint(usage, wide, hover, w.to_i32(), h.to_i32())
+            panel.paint(usage, wide, hover)
             win.present(panel.look.canvas.px.view_of(), panel.look.canvas.w, panel.look.canvas.h)
             dirty = false
         }
@@ -64,7 +75,10 @@ priv fn run_window(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.St
         let _ = Io.poll(mut fds, 1, if grow { 0 } else { ((SECOND - age) / 1000000 + 1).to_i32() })
         events.clear()
         if grow {
-            win.resize(if wide { WIDE_W } else { SMALL_W }, if wide { WIDE_H } else { SMALL_H }, mut events)
+            let (full_w, full_h) = if wide { (WIDE_W, WIDE_H) } else { (SMALL_W, SMALL_H) }
+            let (have_w, have_h) = win.bounds()
+            part = fit(full_w, full_h, have_w, have_h)
+            win.resize((full_w * part + 119) / 120, (full_h * part + 119) / 120, mut events)
             grow = false
         }
         win.pump(mut events)
@@ -73,12 +87,15 @@ priv fn run_window(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.St
                 .Configure { w: nw, h: nh, scale120 } => {
                     w = nw
                     h = nh
-                    panel = Panel.new(w, h, scale120, dark, apps.Index.load(home, dirs))
+                    panel = Panel.new(w, h, scale120, part, dark, apps.Index.load(home, dirs))
+                    // the free space is known only now
+                    if !shown { grow = true }
                     shown = true
                     dirty = true
                 }
                 .Motion { x, y } => {
-                    let now = spot_at(x, y, w.to_f64())
+                    let more = 120.0 / part.to_f64()
+                    let now = spot_at(x * more, y * more, w.to_f64() * more)
                     if now != hover { dirty = true }
                     hover = now
                 }
@@ -98,6 +115,7 @@ priv fn run_window(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.St
                         std.sys.Stdio.eprintln("taskbar: window closed with its cross")
                         open = false
                     }
+                    if hover == pressed && hover == Spot.Minimize { win.minimize() }
                     if hover == pressed && hover == Spot.Expand {
                         wide = !wide
                         grow = true

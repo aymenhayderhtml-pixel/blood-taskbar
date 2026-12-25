@@ -131,6 +131,36 @@ priv fn cards() -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
+/// Adds up the lines of /proc/diskstats whose disk is in `real`; `down` is read, `up` is written.
+pub fn disk_traffic(stats: str, real: Vec<str>) -> Traffic {
+    let t = Traffic { down: 0, up: 0 }
+    for line in stats.split("\n") {
+        let f = words(line)
+        if f.len() < 10 || !real.contains(f[2]) { continue }
+        // always counted in blocks of 512 bytes
+        t.down += number(f[5]) * 512
+        t.up += number(f[9]) * 512
+    }
+    t
+}
+
+/// Whole real disks: partitions and loop devices would count the same bytes twice.
+priv fn drives() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("/sys/block") ?? [] {
+        if std.sys.Fs.exists("/sys/block/${e.name}/device") ?? false { out.push(e.name.clone()) }
+    }
+    out
+}
+
+/// What was moved between two readings; the counters start again when a device comes back.
+priv fn moved(before: Traffic, now: Traffic) -> Traffic {
+    Traffic {
+        down: if now.down > before.down { now.down - before.down } else { 0 }
+        up: if now.up > before.up { now.up - before.up } else { 0 }
+    }
+}
+
 /// `bytes` moved in `ns` nanoseconds, like "12.4 KB/s".
 pub fn rate(bytes: u64, ns: u64) -> str {
     let ms = std.num.max(ns / 1000000, 1)
@@ -214,11 +244,7 @@ priv fn app_times(folder: str, ram: bool, mut index: apps.Index) -> Vec<AppTime>
         let f = words(proc_text("$folder/${e.name}/cpu.stat").split("\n")[0])
         if f.len() != 2 || f[0] != "usage_usec" { continue }
         let t = AppTime { id: u.id.clone(), name: index.name("${u.id}.desktop"), used: number(f[1]), pid: u.pid.clone() }
-        if ram {
-            // memory of its own, without files the system only keeps at hand
-            let m = words(proc_text("$folder/${e.name}/memory.stat").split("\n")[0])
-            if m.len() == 2 && m[0] == "anon" { t.ram = number(m[1]) }
-        }
+        if ram { t.ram = own_ram("$folder/${e.name}") }
         if known { add_time(mut out, move t) } else { strays.push(move t) }
     }
     // Some apps move themselves to a second group under another name, with the same process number.
@@ -231,7 +257,35 @@ priv fn app_times(folder: str, ram: bool, mut index: apps.Index) -> Vec<AppTime>
             }
         }
     }
+    add_groups(mut out, folder, ram)
     out
+}
+
+/// The rest of the system next to the listed apps. "+all" is everything that users run.
+priv fn add_groups(mut out: Vec<AppTime>, folder: str, ram: bool) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let session = "${folder.strip_suffix("/app.slice") ?? folder}/session.slice"
+    let groups: [(str, str, str); 3] = [
+        ("+desktop", "GNOME desktop", move session), ("+system", "System services", "/sys/fs/cgroup/system.slice")
+        ("+all", "", "/sys/fs/cgroup/user.slice")
+    ]
+    let listed: u64 = 0
+    for a in out { listed += a.ram }
+    for (id, name, path) in groups {
+        let f = words(proc_text("$path/cpu.stat").split("\n")[0])
+        if f.len() != 2 || f[0] != "usage_usec" { continue }
+        let bytes: u64 = 0
+        if ram { bytes = own_ram(path) }
+        if id == "+desktop" { listed += bytes }
+        if id == "+all" { bytes -= std.num.min(listed, bytes) }
+        out.push(AppTime { id: id.clone(), name: name.clone(), used: number(f[1]), pid: "", ram: bytes })
+    }
+}
+
+/// Memory of its own, without files the system only keeps at hand.
+priv fn own_ram(folder: str) -> u64 needs { std.sys.Fs } {
+    let m = words(proc_text("$folder/memory.stat").split("\n")[0])
+    if m.len() == 2 && m[0] == "anon" { number(m[1]) } else { 0 }
 }
 
 priv fn add_time(mut all: Vec<AppTime>, move t: AppTime) {
@@ -250,25 +304,36 @@ priv fn add_time(mut all: Vec<AppTime>, move t: AppTime) {
 /// `tenths` is the share of all processors, in tenths of a percent.
 pub struct Top { pub id: str, pub tenths: i32 }
 
-/// The five busiest apps between two readings `ns` apart, busiest first.
+/// The five busiest apps between two readings `ns` apart, busiest first. What users ran outside the
+/// listed apps is one entry, worked out here because a closed app's time stays in the total.
 pub fn top(before: Vec<AppTime>, now: Vec<AppTime>, ns: u64, cpus: u64) -> Vec<Top> {
     let room = std.num.max(ns / 1000 * cpus, 1)
     let out: Vec<Top> = []
+    let all: u64 = 0
+    let listed: u64 = 0
     for a in now {
         for b in before {
-            if b.name == a.name {
+            if b.id == a.id {
                 // a closed window of the app takes its time with it
                 let used = if a.used > b.used { a.used - b.used } else { 0 }
-                let t = Top { id: a.id.clone(), tenths: std.num.min(used * 1000 / room, 1000).to_i32() }
-                let at = out.len()
-                while at > 0 && out[at - 1].tenths < t.tenths { at -= 1 }
-                let _ = try out.insert(at, move t)
+                if a.id == "+all" { all = used } else {
+                    if a.id != "+system" { listed += used }
+                    add_top(mut out, a.id, used, room)
+                }
                 break
             }
         }
     }
+    if all > listed { add_top(mut out, "+other", all - listed, room) }
     if out.len() > 5 { out.truncate(5) }
     out
+}
+
+priv fn add_top(mut out: Vec<Top>, id: str, used: u64, room: u64) {
+    let t = Top { id: id.clone(), tenths: std.num.min(used * 1000 / room, 1000).to_i32() }
+    let at = out.len()
+    while at > 0 && out[at - 1].tenths < t.tenths { at -= 1 }
+    let _ = try out.insert(at, move t)
 }
 
 /// The apps with the most memory, biggest first.
@@ -278,7 +343,9 @@ pub fn by_ram(all: Vec<AppTime>, max: u64) -> Vec<AppTime> {
         if a.ram == 0 { continue }
         let at = out.len()
         while at > 0 && out[at - 1].ram < a.ram { at -= 1 }
-        let _ = try out.insert(at, a.clone())
+        let one = a.clone()
+        if one.id == "+all" { one.id = "+other" }
+        let _ = try out.insert(at, move one)
     }
     if out.len() > max { out.truncate(max) }
     out
@@ -343,6 +410,9 @@ pub struct Usage {
     pub history: Vec<f32>
     pub memory: Meter
     pub disk: Meter
+    pub disk_read: str
+    pub disk_write: str
+    priv disk_traffic: Traffic
     pub down: str
     pub up: str
     pub top: Vec<Top>
@@ -373,6 +443,7 @@ pub fn Usage.new(mut index: apps.Index) -> Usage needs { std.sys.Fs, Disk } {
     Usage {
         heat: heat(sensor), heat_file: move sensor
         cpu: cpu(first, first), speed: speed(), history: [], memory: ram(info), disk: disk()
+        disk_read: rate(0, 0), disk_write: rate(0, 0), disk_traffic: disk_traffic(proc_text("/proc/diskstats"), drives())
         down: rate(0, 0), up: rate(0, 0), top: [], ticks: first
         traffic: traffic(proc_text("/proc/net/dev"), cards()), times: move times, folder: move folder
         cores: [], ram_history: [], down_history: [], up_history: [], by_ram: [], swap: swap(info)
@@ -401,15 +472,18 @@ pub fn Usage.read(mut u: Usage, ns: u64, wide: bool, mut index: apps.Index) need
     u.memory = ram(info)
     keep(mut u.ram_history, std.num.max(u.memory.percent, 0).to_f32() / 100.0)
     u.disk = disk()
+    let d = disk_traffic(proc_text("/proc/diskstats"), drives())
+    let on_disk = moved(u.disk_traffic, d)
+    u.disk_read = rate(on_disk.down, ns)
+    u.disk_write = rate(on_disk.up, ns)
+    u.disk_traffic = d
     let t = traffic(proc_text("/proc/net/dev"), cards())
-    // the counters start again when a card is switched off and on
-    let down = if t.down > u.traffic.down { t.down - u.traffic.down } else { 0 }
-    let up = if t.up > u.traffic.up { t.up - u.traffic.up } else { 0 }
-    u.down = rate(down, ns)
-    u.up = rate(up, ns)
+    let on_net = moved(u.traffic, t)
+    u.down = rate(on_net.down, ns)
+    u.up = rate(on_net.up, ns)
     let seconds = std.num.max(ns / 1000000, 1).to_f32() / 1000.0
-    keep(mut u.down_history, down.to_f32() / seconds)
-    keep(mut u.up_history, up.to_f32() / seconds)
+    keep(mut u.down_history, on_net.down.to_f32() / seconds)
+    keep(mut u.up_history, on_net.up.to_f32() / seconds)
     u.traffic = t
     let times = app_times(u.folder, wide, mut index)
     u.top = top(u.times, times, ns, std.num.max(cores.len(), 1))

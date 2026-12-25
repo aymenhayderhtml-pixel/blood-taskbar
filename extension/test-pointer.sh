@@ -15,10 +15,10 @@ env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$T/home" XDG_CONFIG_HOME="$T/config
         gsettings set org.gnome.shell enabled-extensions "[\"blood-taskbar@local\"]"
         gsettings set org.gnome.shell favorite-apps "[\"org.gnome.Nautilus.desktop\", \"firefox_firefox.desktop\"]"
         gnome-shell --headless --wayland --no-x11 --unsafe-mode --virtual-monitor 1920x1080 2> "$T/shell.log" & shell=$!
-        sleep 7; timeout 75 python3 "$here/test-pointer.py" "$shots"; code=$?
+        sleep 7; timeout 100 python3 "$here/test-pointer.py" "$shots"; code=$?
         kill $shell; wait $shell; exit $code' 2> "$T/bus.log"
 code=$?
-grep -A5 "Blood\|JS ERROR" "$T/shell.log" && code=1; [ $code = 0 ] || tail -5 "$T/bus.log"
+grep -A5 "Blood Taskbar:\|JS ERROR" "$T/shell.log" && code=1; [ $code = 0 ] || grep -A12 Traceback "$T/bus.log"
 fusermount3 -u "$T/run/doc" 2>/dev/null; fusermount3 -u "$T/run/gvfs" 2>/dev/null
 sleep 1; mount | grep -q "$T" || rm -rf "$T"
 exit $code

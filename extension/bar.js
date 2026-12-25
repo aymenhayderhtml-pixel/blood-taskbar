@@ -105,7 +105,13 @@ export default class BloodTaskbar {
         proc?.force_exit();
         this._dbus.unexport();
         this._edge.destroy();
-        delete Main.overview.dash._adjustIconSize;
+        // Its icons were never drawn, so it must not measure them before it is on screen again.
+        Main.overview.dash._adjustIconSize = function () {
+            if (!this.mapped)
+                return;
+            delete this._adjustIconSize;
+            this._adjustIconSize();
+        };
         Main.overview.dash.set_height(-1);
         Main.overview.dash.show();
         this._restoreUbuntuDock();

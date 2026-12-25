@@ -78,7 +78,8 @@ test "taps are queued, malformed ones ignored" {
 test "the app window knows its close button, title bar and expand button" {
     assert spot_at(400.0, 20.0, 420.0) == Spot.Close
     assert spot_at(100.0, 20.0, 420.0) == Spot.Drag
-    assert spot_at(350.0, 20.0, 420.0) == Spot.Expand
+    assert spot_at(350.0, 20.0, 420.0) == Spot.Minimize
+    assert spot_at(307.0, 20.0, 420.0) == Spot.Expand
     assert spot_at(100.0, 100.0, 420.0) == Spot.Nothing
     assert spot_at(-1.0, -1.0, 420.0) == Spot.Nothing
 }
@@ -147,4 +148,35 @@ test "cores, sizes and times in the expanded window" {
     for i in 0..4u64 { all.push(AppTime { id: "a$i", name: "a$i", used: 0, pid: "", ram: i }) }
     let r = by_ram(all, 2)
     assert r.len() == 2 && r[0].id == "a3" && r[1].id == "a2"
+}
+
+test "disk speed counts whole disks only" {
+    let t = disk_traffic(" 259 0 nvme0n1 5 0 100 0 7 0 200 0 0\n 259 1 nvme0n1p1 5 0 100 0 7 0 200 0 0\n", ["nvme0n1"])
+    assert t.down == 51200 && t.up == 102400
+    assert moved(t, Traffic { down: 0, up: 102401 }).up == 1
+    assert moved(t, Traffic { down: 0, up: 102401 }).down == 0
+}
+
+priv fn reading(n: u64) -> Vec<AppTime> {
+    let v: Vec<AppTime> = []
+    for (id, used) in [("app", 10 * n), ("+desktop", 20 * n), ("+system", 5 * n), ("+all", 70 * n)] {
+        v.push(AppTime { id: id.clone(), name: id.clone(), used: used * 1000, pid: "", ram: used })
+    }
+    v
+}
+
+test "what is not an app is shown as a group" {
+    let t = top(reading(1), reading(2), 1000000000, 1)
+    assert t.len() == 4
+    assert t[0].id == "+other" && t[0].tenths == 40
+    assert t[1].id == "+desktop" && t[3].id == "+system"
+    assert by_ram(reading(1), 9)[0].id == "+other"
+}
+
+test "the window shrinks to fit a small screen" {
+    assert fit(1200, 640, 1280, 688) == 120
+    assert fit(1200, 640, 0, 0) == 120
+    assert fit(1200, 640, 1016, 700) == 96
+    assert fit(420, 590, 960, 508) == 103
+    assert fit(1200, 640, 200, 200) == 60
 }

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Blood Taskbar
+Name=Blood Monitor
 Comment=See what your PC is using
 Keywords=dock;bar;panel;blood;taskbar;usage;cpu;memory;ram;disk;monitor;
 Icon=blood-taskbar
@@ -11,5 +11,5 @@ Categories=Utility;
 Actions=off;
 
 [Desktop Action off]
-Name=Turn off
+Name=Turn off the taskbar
 Exec=sh -c "/usr/bin/gnome-extensions disable blood-taskbar@local; pkill -f blood-taskbar@local/taskbar.window"

@@ -1,6 +1,6 @@
 namespace bar
 
-/// Draws the window of the app "Blood Taskbar". All positions are logical pixels.
+/// Draws the window of the app "Blood Monitor". All positions are logical pixels.
 pub struct Panel {
     pub look: Look
     colors: Colors
@@ -64,9 +64,12 @@ priv fn as_image(move raw: apps.Image) -> draw.Image {
     draw.Image { px: move pixels, w, h }
 }
 
-pub fn Panel.new(w: u32, h: u32, scale120: u32, dark: bool, move index: apps.Index) -> Panel needs { std.sys.Fs } {
+/// `part` is how much of its full size everything gets, in 120ths.
+pub fn Panel.new(w: u32, h: u32, desktop_scale: u32, part: u32, dark: bool, move index: apps.Index) -> Panel needs { std.sys.Fs } {
     let c = if dark { DARK } else { LIGHT }
-    let look = Look.new(w, h, scale120, move index)
+    let look = Look.new(w, h, desktop_scale, move index)
+    let scale120 = desktop_scale * part / 120
+    look.scale120 = scale120
     look.icon_size = APP_ICON
     let signs: Vec<draw.Image> = []
     for i in 0..SIGNS.len() {
@@ -112,14 +115,15 @@ priv fn Panel.fill(mut p: Panel, x: i32, y: i32, w: i32, h: i32, part: i32, whol
     if long > 0 { p.look.box(x, y, std.num.max(long, h), h, h / 2, color) }
 }
 
-priv fn Panel.meter(mut p: Panel, sign: u64, name: str, m: Meter, y: i32, w: i32) needs { std.sys.Fs } {
+/// The bar sits `up` higher than the middle.
+priv fn Panel.meter(mut p: Panel, sign: u64, name: str, m: Meter, y: i32, up: i32, w: i32) needs { std.sys.Fs } {
     let c = p.colors
     p.sign(sign, 41, y + 34)
     let _ = p.say(NORMAL, name, TEXT, y + 28, 120, false, c.dim_text)
     let _ = p.say(STRONG, m.text, TEXT, y + 51, 126, false, c.fg)
-    p.fill(212, y + 32, w - 212 - 58, 11, m.percent, 100, if m.percent >= 90 { c.warn } else { c.accent })
+    p.fill(212, y + 32 - up, w - 212 - 58, 11, m.percent, 100, if m.percent >= 90 { c.warn } else { c.accent })
     let share = if m.percent < 0 { "\u{2026}" } else { "${m.percent}%" }
-    let _ = p.say(NORMAL, share, w - 16, y + 43, 40, true, c.dim_text)
+    let _ = p.say(NORMAL, share, w - 16, y + 43 - up, 40, true, c.dim_text)
 }
 
 /// A box with a graph of the last minute. `lines` holds the points of one or two lines, from 0 to 1.
@@ -150,20 +154,24 @@ priv fn Panel.app(mut p: Panel, id: str, x: i32, y: i32, w: i32) needs { std.sys
     let _ = p.say(NORMAL, name, x + 40, y + 22, w, false, p.colors.fg)
 }
 
-pub fn Panel.paint(mut p: Panel, u: Usage, wide: bool, hover: Spot, w: i32, h: i32) needs { std.sys.Fs } {
+pub fn Panel.paint(mut p: Panel, u: Usage, wide: bool, hover: Spot) needs { std.sys.Fs } {
     let c = p.colors
     let k = p.look.scale120
+    let w = (p.look.canvas.w * 120 / k).to_i32()
+    let h = (p.look.canvas.h * 120 / k).to_i32()
     // outside the round corners the window is see-through
     p.look.canvas.clear(0)
     p.look.box(0, 0, w, h, 14, c.accent)
     p.look.box(1, 1, w - 2, h - 2, 13, c.bg)
 
     p.look.canvas.blit(p.logo, px(k, LEFT), px(k, 8))
-    let _ = p.say(TITLE, "Blood Taskbar", 72, 33, 230, false, c.fg)
+    let _ = p.say(TITLE, "Blood Monitor", 72, 33, 230, false, c.fg)
     if hover == Spot.Close { p.look.box(w - 46, 9, 34, 34, 17, c.active) }
-    if hover == Spot.Expand { p.look.box(w - 88, 9, 34, 34, 17, c.active) }
+    if hover == Spot.Minimize { p.look.box(w - 88, 9, 34, 34, 17, c.active) }
+    if hover == Spot.Expand { p.look.box(w - 130, 9, 34, 34, 17, c.active) }
     p.sign(CROSS, w - 29, 26)
-    p.sign(if wide { SHRINK } else { GROW }, w - 71, 26)
+    p.sign(if wide { SHRINK } else { GROW }, w - 113, 26)
+    p.look.box(w - 79, 25, 16, 2, 1, c.dim_text)
     p.look.box(1, 52, w - 2, 1, 0, c.active)
 
     // the desktop may still show the old size for a moment
@@ -202,9 +210,11 @@ priv fn Panel.basics(mut p: Panel, u: Usage, full: bool, w: i32) needs { std.sys
     }
     p.line(166, w)
 
-    p.meter(RAM, "RAM", u.memory, 166, w)
+    p.meter(RAM, "RAM", u.memory, 166, 0, w)
     p.line(234, w)
-    p.meter(DRIVE, "Storage", u.disk, 234, w)
+    p.meter(DRIVE, "Storage", u.disk, 234, 10, w)
+    let _ = p.say(SMALL, "Read ${u.disk_read}", 212, 291, 98, false, c.dim_text)
+    let _ = p.say(SMALL, "Write ${u.disk_write}", 310, 291, 106, false, c.dim_text)
     p.line(302, w)
 
     p.sign(NET, 41, 336)
