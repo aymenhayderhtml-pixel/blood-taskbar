@@ -1,61 +1,47 @@
 namespace bar
 
-priv const SETTINGS_W: u32 = 420
-priv const SETTINGS_H: u32 = 648
-priv const SWITCH_Y: i32 = 588
-priv const SWITCH_H: i32 = 60
+priv const SMALL_W: u32 = 420
+priv const SMALL_H: u32 = 590
+priv const WIDE_W: u32 = 1260
+priv const WIDE_H: u32 = 640
 priv const SECOND: u64 = 1000000000
 
-/// What a place in the settings window does when clicked.
+/// What a place in the app window does when clicked.
 @derive(Copy, Eq)
 priv enum Spot {
     Nothing
     Drag
-    Always
+    Expand
     Close
 }
 
 priv fn spot_at(x: f64, y: f64, w: f64) -> Spot {
     if x < 0.0 || y < 0.0 { return .Nothing }
-    if y < 52.0 { return if x >= w - 48.0 { .Close } else { .Drag } }
-    if y >= SWITCH_Y.to_f64() && y < (SWITCH_Y + SWITCH_H).to_f64() { return .Always }
+    if y < 52.0 { return if x >= w - 50.0 { .Close } else if x >= w - 92.0 { .Expand } else { .Drag } }
     .Nothing
 }
 
-/// The bar stays on screen while this file exists. The extension watches it.
-priv fn always_file() -> str needs { std.sys.Env } {
-    let dir = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    if dir.is_empty() {
-        let home = std.sys.Env.var("HOME") ?? ""
-        dir = "$home/.config"
-    }
-    "$dir/blood-taskbar/always-show"
-}
-
-priv fn always_shown(file: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.exists(file)? } catch { std.sys.IoError { .. } => false }
-}
-
 /// The window of the app "Blood Taskbar".
-priv fn run_settings(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, wl.Sys, Io, Disk } {
+priv fn run_window(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, wl.Sys, Io, Disk } {
     let home = std.sys.Env.var("HOME") ?? ""
     let dirs = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
-    let file = always_file()
-    let win = try { wl.Window.open("Blood Taskbar settings", "blood-taskbar", SETTINGS_W, SETTINGS_H)? } catch {
+    let win = try { wl.Window.open("Blood Taskbar settings", "blood-taskbar", SMALL_W, SMALL_H)? } catch {
         wl.OpenError { why } => {
             std.sys.Stdio.eprintln("taskbar: $why")
             return 1
         }
     }
-    let w: u32 = SETTINGS_W
-    let h: u32 = SETTINGS_H
+    let w: u32 = SMALL_W
+    let h: u32 = SMALL_H
     let panel = Panel.new(w, h, 120, dark, apps.Index.load(home, dirs))
-    let always = always_shown(file)
+    let wide = false
     let hover = Spot.Nothing
     let pressed = Spot.Nothing
     let dirty = false
     // the first Configure has come, so painting is allowed
     let shown = false
+    // sets the first size too, so the desktop cannot stretch the window
+    let grow = true
     let events: Vec<wl.Event> = []
     let open = true
     let usage = Usage.new(mut panel.look.index)
@@ -63,19 +49,24 @@ priv fn run_settings(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
     while open {
         let age = std.sys.Clock.now() - read_at
         if age >= SECOND {
-            usage.read(age, mut panel.look.index)
+            usage.read(age, wide, mut panel.look.index)
             read_at += age
             age = 0
             dirty = shown
         }
         if dirty {
-            panel.paint(usage, always, hover, w.to_i32(), h.to_i32())
+            panel.paint(usage, wide, hover, w.to_i32(), h.to_i32())
             win.present(panel.look.canvas.px.view_of(), panel.look.canvas.w, panel.look.canvas.h)
             dirty = false
         }
         let fds: [Pfd; 1] = [Pfd { fd: win.raw_fd(), events: 1, revents: 0 }]
-        let _ = Io.poll(mut fds, 1, ((SECOND - age) / 1000000 + 1).to_i32())
+        // a new size must not wait for the next event
+        let _ = Io.poll(mut fds, 1, if grow { 0 } else { ((SECOND - age) / 1000000 + 1).to_i32() })
         events.clear()
+        if grow {
+            win.resize(if wide { WIDE_W } else { SMALL_W }, if wide { WIDE_H } else { SMALL_H }, mut events)
+            grow = false
+        }
         win.pump(mut events)
         for e in events {
             match e {
@@ -107,12 +98,9 @@ priv fn run_settings(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
                         std.sys.Stdio.eprintln("taskbar: window closed with its cross")
                         open = false
                     }
-                    if hover == pressed && hover == Spot.Always {
-                        try {
-                            if always { std.sys.Fs.remove(file)? } else { std.sys.Fs.write(file, [])? }
-                        } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("taskbar: cannot change $file") }
-                        always = always_shown(file)
-                        dirty = true
+                    if hover == pressed && hover == Spot.Expand {
+                        wide = !wide
+                        grow = true
                     }
                     pressed = .Nothing
                 }

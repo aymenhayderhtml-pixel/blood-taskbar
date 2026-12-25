@@ -16,10 +16,21 @@ priv fn number(s: str) -> u64 { std.num.parse_u64(s) catch { _ => 0u64 } }
 priv fn words(line: str) -> Vec<str> { line.split(" ").filter { w => !w.is_empty() } }
 
 /// Reads the first line of /proc/stat.
-pub fn ticks(stat: str) -> Ticks {
+pub fn ticks(stat: str) -> Ticks { line_ticks(stat.split("\n")[0]) }
+
+/// The same for each core.
+pub fn core_ticks(stat: str) -> Vec<Ticks> {
+    let out: Vec<Ticks> = []
+    for line in stat.split("\n") {
+        if line.starts_with("cpu") && !line.starts_with("cpu ") { out.push(line_ticks(line)) }
+    }
+    out
+}
+
+priv fn line_ticks(line: str) -> Ticks {
     let t = Ticks { busy: 0, total: 0 }
-    let f = words(stat.split("\n")[0])
-    if f.len() < 9 || f[0] != "cpu" { return t }
+    let f = words(line)
+    if f.len() < 9 || !f[0].starts_with("cpu") { return t }
     for i in 1..9u64 {
         let n = number(f[i])
         t.total += n
@@ -50,15 +61,15 @@ priv fn sizes(used: u64, total: u64) -> Meter {
     Meter { percent: p, text: if c >= 100 { "$a / $c GB" } else { "$a.$b / $c.$d GB" } }
 }
 
-/// Reads /proc/meminfo.
-pub fn memory(info: str) -> Meter {
+/// Reads /proc/meminfo, `total` and `free` being the names of two of its lines.
+pub fn memory(info: str, all: str, unused: str) -> Meter {
     let total: u64 = 0
     let free: u64 = 0
     for line in info.split("\n") {
         let f = words(line)
         if f.len() < 2 { continue }
-        if f[0] == "MemTotal:" { total = number(f[1]) }
-        if f[0] == "MemAvailable:" { free = number(f[1]) }
+        if f[0] == all { total = number(f[1]) }
+        if f[0] == unused { free = number(f[1]) }
     }
     sizes((total - std.num.min(free, total)) * 10 / 1048576, total * 10 / 1048576)
 }
@@ -177,8 +188,8 @@ pub fn unit_app(unit: str) -> Unit {
     Unit { id: id.clone(), pid: pid.clone() }
 }
 
-/// Processor time of one app in microseconds, over its whole life.
-pub struct AppTime { pub id: str, pub name: str, pub used: u64, pub pid: str }
+/// Processor time of one app in microseconds, over its whole life, and its memory in bytes.
+pub struct AppTime { pub id: str, pub name: str, pub used: u64, pub pid: str, pub ram: u64 = 0 }
 
 /// The folder in which systemd keeps this user's apps, or "".
 priv fn apps_folder() -> str needs { std.sys.Fs } {
@@ -190,7 +201,8 @@ priv fn apps_folder() -> str needs { std.sys.Fs } {
     "/sys/fs/cgroup$path/app.slice"
 }
 
-priv fn app_times(folder: str, mut index: apps.Index) -> Vec<AppTime> needs { std.sys.Fs } {
+/// `ram` asks for the memory as well, which is slower to read.
+priv fn app_times(folder: str, ram: bool, mut index: apps.Index) -> Vec<AppTime> needs { std.sys.Fs } {
     let out: Vec<AppTime> = []
     if folder.is_empty() { return out }
     let strays: Vec<AppTime> = []
@@ -202,6 +214,11 @@ priv fn app_times(folder: str, mut index: apps.Index) -> Vec<AppTime> needs { st
         let f = words(proc_text("$folder/${e.name}/cpu.stat").split("\n")[0])
         if f.len() != 2 || f[0] != "usage_usec" { continue }
         let t = AppTime { id: u.id.clone(), name: index.name("${u.id}.desktop"), used: number(f[1]), pid: u.pid.clone() }
+        if ram {
+            // memory of its own, without files the system only keeps at hand
+            let m = words(proc_text("$folder/${e.name}/memory.stat").split("\n")[0])
+            if m.len() == 2 && m[0] == "anon" { t.ram = number(m[1]) }
+        }
         if known { add_time(mut out, move t) } else { strays.push(move t) }
     }
     // Some apps move themselves to a second group under another name, with the same process number.
@@ -209,6 +226,7 @@ priv fn app_times(folder: str, mut index: apps.Index) -> Vec<AppTime> needs { st
         for i in 0..out.len() {
             if out[i].pid == s.pid {
                 out[i].used += s.used
+                out[i].ram += s.ram
                 break
             }
         }
@@ -221,6 +239,7 @@ priv fn add_time(mut all: Vec<AppTime>, move t: AppTime) {
         // two entries with one name are one app to the user
         if all[i].name == t.name {
             all[i].used += t.used
+            all[i].ram += t.ram
             if all[i].pid.is_empty() { all[i].pid = t.pid.clone() }
             return
         }
@@ -252,6 +271,63 @@ pub fn top(before: Vec<AppTime>, now: Vec<AppTime>, ns: u64, cpus: u64) -> Vec<T
     out
 }
 
+/// The apps with the most memory, biggest first.
+pub fn by_ram(all: Vec<AppTime>, max: u64) -> Vec<AppTime> {
+    let out: Vec<AppTime> = []
+    for a in all {
+        if a.ram == 0 { continue }
+        let at = out.len()
+        while at > 0 && out[at - 1].ram < a.ram { at -= 1 }
+        let _ = try out.insert(at, a.clone())
+    }
+    if out.len() > max { out.truncate(max) }
+    out
+}
+
+/// Bytes, like "850 MB" or "1.2 GB".
+pub fn amount(bytes: u64) -> str {
+    let mb = bytes / 1048576
+    if mb < 1000 { return "$mb MB" }
+    let tenths = bytes * 10 / 1073741824
+    let (a, b) = (tenths / 10, tenths % 10)
+    "$a.$b GB"
+}
+
+/// Seconds, like "3 h 12 min".
+pub fn span(seconds: u64) -> str {
+    let (d, h, m) = (seconds / 86400, seconds / 3600 % 24, seconds / 60 % 60)
+    if d > 0 { "$d d $h h" } else if h > 0 { "$h h $m min" } else { "$m min" }
+}
+
+/// The processor's temperature, like "62 \u{B0}C", or "" when it has no sensor we know.
+priv fn temperature() -> str needs { std.sys.Fs } {
+    for i in 0..32 {
+        let zone = "/sys/class/thermal/thermal_zone$i"
+        let kind = proc_text("$zone/type")
+        if kind.is_empty() { return "" }
+        if kind.trim() == "x86_pkg_temp" || kind.starts_with("cpu") {
+            let c = number(proc_text("$zone/temp").trim()) / 1000
+            return if c > 0 { "$c \u{B0}C" } else { "" }
+        }
+    }
+    ""
+}
+
+priv fn cpu_name() -> str needs { std.sys.Fs } {
+    for line in proc_text("/proc/cpuinfo").split("\n") {
+        if line.starts_with("model name") {
+            let at = line.find(":") ?? 0
+            return line[at + 1..line.len()].trim().replace("(R)", "").replace("(TM)", "").replace("CPU ", "")
+        }
+    }
+    "Unknown"
+}
+
+priv fn keep<T>(mut list: Vec<T>, move v: T) {
+    list.push(move v)
+    if list.len() > HISTORY { let _ = try list.remove(0) }
+}
+
 priv const HISTORY: u64 = 60
 
 /// Everything the window shows, read once a second.
@@ -269,41 +345,73 @@ pub struct Usage {
     priv traffic: Traffic
     priv times: Vec<AppTime>
     priv folder: str
-    priv cpus: u64
+    // the rest is for the expanded window
+    pub cores: Vec<i32>
+    pub ram_history: Vec<f32>
+    /// Bytes per second.
+    pub down_history: Vec<f32>
+    pub up_history: Vec<f32>
+    pub by_ram: Vec<AppTime>
+    pub swap: Meter
+    pub temperature: str
+    pub uptime: str
+    pub model: str
+    priv core_ticks: Vec<Ticks>
 }
 
 pub fn Usage.new(mut index: apps.Index) -> Usage needs { std.sys.Fs, Disk } {
     let stat = proc_text("/proc/stat")
+    let info = proc_text("/proc/meminfo")
     let first = ticks(stat)
-    let cpus: u64 = 0
-    for line in stat.split("\n") { if line.starts_with("cpu") { cpus += 1 } }
     let folder = apps_folder()
-    let times = app_times(folder, mut index)
+    let times = app_times(folder, false, mut index)
     Usage {
-        cpu: cpu(first, first), speed: speed(), history: [], memory: memory(proc_text("/proc/meminfo")), disk: disk()
+        cpu: cpu(first, first), speed: speed(), history: [], memory: ram(info), disk: disk()
         down: rate(0, 0), up: rate(0, 0), top: [], ticks: first
-        traffic: traffic(proc_text("/proc/net/dev"), cards())
-        // the first line counts all processors together
-        times: move times, folder: move folder, cpus: std.num.max(cpus, 2) - 1
+        traffic: traffic(proc_text("/proc/net/dev"), cards()), times: move times, folder: move folder
+        cores: [], ram_history: [], down_history: [], up_history: [], by_ram: [], swap: swap(info)
+        temperature: "", uptime: "", model: cpu_name(), core_ticks: core_ticks(stat)
     }
 }
 
-/// Reads again, `ns` nanoseconds after the last time.
-pub fn Usage.read(mut u: Usage, ns: u64, mut index: apps.Index) needs { std.sys.Fs, Disk } {
-    let now = ticks(proc_text("/proc/stat"))
+priv fn ram(info: str) -> Meter { memory(info, "MemTotal:", "MemAvailable:") }
+priv fn swap(info: str) -> Meter { memory(info, "SwapTotal:", "SwapFree:") }
+
+/// Reads again, `ns` nanoseconds after the last time. `wide` reads what only the expanded window shows.
+pub fn Usage.read(mut u: Usage, ns: u64, wide: bool, mut index: apps.Index) needs { std.sys.Fs, Disk } {
+    let stat = proc_text("/proc/stat")
+    let now = ticks(stat)
     u.cpu = cpu(u.ticks, now)
     u.ticks = now
-    if u.cpu.percent >= 0 { u.history.push(u.cpu.percent.to_f32() / 100.0) }
-    if u.history.len() > HISTORY { let _ = try u.history.remove(0) }
+    if u.cpu.percent >= 0 { keep(mut u.history, u.cpu.percent.to_f32() / 100.0) }
+    let cores = core_ticks(stat)
+    u.cores.clear()
+    if cores.len() == u.core_ticks.len() {
+        for i in 0..cores.len() { u.cores.push(cpu(u.core_ticks[i], cores[i]).percent) }
+    }
     u.speed = speed()
-    u.memory = memory(proc_text("/proc/meminfo"))
+    let info = proc_text("/proc/meminfo")
+    u.memory = ram(info)
+    keep(mut u.ram_history, std.num.max(u.memory.percent, 0).to_f32() / 100.0)
     u.disk = disk()
     let t = traffic(proc_text("/proc/net/dev"), cards())
     // the counters start again when a card is switched off and on
-    u.down = rate(if t.down > u.traffic.down { t.down - u.traffic.down } else { 0 }, ns)
-    u.up = rate(if t.up > u.traffic.up { t.up - u.traffic.up } else { 0 }, ns)
+    let down = if t.down > u.traffic.down { t.down - u.traffic.down } else { 0 }
+    let up = if t.up > u.traffic.up { t.up - u.traffic.up } else { 0 }
+    u.down = rate(down, ns)
+    u.up = rate(up, ns)
+    let seconds = std.num.max(ns / 1000000, 1).to_f32() / 1000.0
+    keep(mut u.down_history, down.to_f32() / seconds)
+    keep(mut u.up_history, up.to_f32() / seconds)
     u.traffic = t
-    let times = app_times(u.folder, mut index)
-    u.top = top(u.times, times, ns, u.cpus)
+    let times = app_times(u.folder, wide, mut index)
+    u.top = top(u.times, times, ns, std.num.max(cores.len(), 1))
+    if wide {
+        u.by_ram = by_ram(times, 14)
+        u.swap = swap(info)
+        u.temperature = temperature()
+        u.uptime = span(number(proc_text("/proc/uptime").split(".")[0]))
+    }
+    u.core_ticks = move cores
     u.times = move times
 }

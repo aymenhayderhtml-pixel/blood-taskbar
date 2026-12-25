@@ -30,10 +30,12 @@ priv const LIST: u64 = 4
 priv const DOWN: u64 = 5
 priv const UP: u64 = 6
 priv const CROSS: u64 = 7
-priv const SIGN_SIZES: [i32; 8] = [42, 42, 36, 38, 22, 14, 14, 18]
+priv const GROW: u64 = 8
+priv const SHRINK: u64 = 9
+priv const SIGN_SIZES: [i32; 10] = [42, 42, 36, 38, 22, 14, 14, 18, 20, 20]
 
 /// Pictures on a 24 by 24 grid. GREY and RED become colours of the style.
-priv const SIGNS: [str; 8] = [
+priv const SIGNS: [str; 10] = [
     "<path fill='GREY' fill-rule='evenodd' d='M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM6.5 6.5v11h11v-11z'/><path fill='GREY' d='M8.5 8.500h7v7h-7zM6.500 1h1.600v3H6.500zM11.200 1h1.600v3h-1.600zM15.900 1h1.600v3h-1.600zM6.500 20h1.600v3H6.500zM11.200 20h1.600v3h-1.600zM15.900 20h1.600v3h-1.600zM1 6.500h3v1.600H1zM1 11.200h3v1.600H1zM1 15.900h3v1.600H1zM20 6.500h3v1.600h-3zM20 11.200h3v1.600h-3zM20 15.900h3v1.600h-3z'/>"
     "<path fill='GREY' fill-rule='evenodd' d='M2 5h20a1 1 0 0 1 1 1v10H1V6a1 1 0 0 1 1-1zM4 8v5h2.500V8zM8.500 8v5H11V8zM13 8v5h2.500V8zM17.500 8v5H20V8z'/><path fill='GREY' d='M2 16h2.500v2.500H2zM6 16h2.500v2.500H6zM10 16h2.500v2.500H10zM14 16h2.500v2.500H14zM18 16h2.500v2.500H18z'/>"
     "<path fill='GREY' fill-rule='evenodd' d='M4 1h16a1.500 1.500 0 0 1 1.500 1.500v19A1.500 1.500 0 0 1 20 23H4a1.500 1.500 0 0 1-1.500-1.500v-19A1.500 1.500 0 0 1 4 1zM12 4.500a6.500 6.500 0 1 0 0 13a6.500 6.500 0 1 0 0-13zM5.500 18.800a1.200 1.200 0 1 0 0 2.400a1.200 1.200 0 1 0 0-2.400zM18.500 18.800a1.200 1.200 0 1 0 0 2.400a1.200 1.200 0 1 0 0-2.400z'/><circle cx='12' cy='11' r='2.200' fill='GREY'/>"
@@ -42,6 +44,8 @@ priv const SIGNS: [str; 8] = [
     "<path fill='RED' d='M10.500 2h3v14l5-5 2.100 2.100L12 21.700l-8.600-8.600L5.500 11l5 5z'/>"
     "<path fill='RED' d='M10.500 22h3V8l5 5 2.100-2.100L12 2.300l-8.600 8.600L5.500 13l5-5z'/>"
     "<path fill='GREY' d='M4.200 2L12 9.800 19.800 2 22 4.200 14.200 12 22 19.800 19.800 22 12 14.200 4.200 22 2 19.800 9.800 12 2 4.200z'/>"
+    "<path fill='GREY' d='M13 2h9v9h-2.600V6.400l-5 5-1.800-1.800 5-5H13zM11 22H2v-9h2.600v4.600l5-5 1.800 1.800-5 5H11z'/>"
+    "<path fill='GREY' d='M12.800 2.500h2.600v4.300L20.200 2 22 3.800l-4.800 4.800h4.300v2.600h-8.700zM11.200 21.500H8.600v-4.300L3.800 22 2 20.200l4.800-4.800H2.500v-2.600h8.700z'/>"
 ]
 
 priv fn web_color(color: u32) -> str {
@@ -118,7 +122,35 @@ priv fn Panel.meter(mut p: Panel, sign: u64, name: str, m: Meter, y: i32, w: i32
     let _ = p.say(NORMAL, share, w - 16, y + 43, 40, true, c.dim_text)
 }
 
-pub fn Panel.paint(mut p: Panel, u: Usage, always: bool, hover: Spot, w: i32, h: i32) needs { std.sys.Fs } {
+/// A box with a graph of the last minute. `lines` holds the points of one or two lines, from 0 to 1.
+priv fn Panel.graph(mut p: Panel, a: Vec<f32>, b: Vec<f32>, x: i32, y: i32, w: i32, h: i32) {
+    let c = p.colors
+    let k = p.look.scale120
+    p.look.box(x, y, w, h, 5, c.active)
+    p.look.box(x + 1, y + 1, w - 2, h - 2, 4, c.bg)
+    for n in 0..2 {
+        let points = if n == 0 { b } else { a }
+        // a full minute is wide, a new graph grows in from the right
+        let wide = (w - 4) * (points.len().to_i32() - 1) / (HISTORY.to_i32() - 1)
+        let from = px(k, x + w - 2 - wide)
+        p.look.canvas.graph(points, from, px(k, y + 2), px(k, x + w - 2) - from, px(k, y + h - 2) - px(k, y + 2)
+            2.0 * k.to_f32() / 120.0, if n == 0 { c.dim_text } else { c.accent }, if n == 0 { 0 } else { c.tint })
+    }
+}
+
+/// The icon and name of an app in a list row.
+priv fn Panel.app(mut p: Panel, id: str, x: i32, y: i32, w: i32) needs { std.sys.Fs } {
+    let k = p.look.scale120
+    let app = "$id.desktop"
+    let at = p.look.icon(app)
+    p.look.canvas.blit(p.look.icons[at].img, px(k, x), px(k, y + 3))
+    let letter = p.look.icons[at].letter.clone()
+    if !letter.is_empty() { p.look.write_centered(letter, x, APP_ICON, y + 21, 0xFFFFFFFF) }
+    let name = p.look.index.name(app)
+    let _ = p.say(NORMAL, name, x + 40, y + 22, w, false, p.colors.fg)
+}
+
+pub fn Panel.paint(mut p: Panel, u: Usage, wide: bool, hover: Spot, w: i32, h: i32) needs { std.sys.Fs } {
     let c = p.colors
     let k = p.look.scale120
     // outside the round corners the window is see-through
@@ -127,31 +159,41 @@ pub fn Panel.paint(mut p: Panel, u: Usage, always: bool, hover: Spot, w: i32, h:
     p.look.box(1, 1, w - 2, h - 2, 13, c.bg)
 
     p.look.canvas.blit(p.logo, px(k, LEFT), px(k, 8))
-    let _ = p.say(TITLE, "Blood Taskbar", 72, 33, w - 140, false, c.fg)
+    let _ = p.say(TITLE, "Blood Taskbar", 72, 33, 230, false, c.fg)
     if hover == Spot.Close { p.look.box(w - 46, 9, 34, 34, 17, c.active) }
+    if hover == Spot.Expand { p.look.box(w - 88, 9, 34, 34, 17, c.active) }
     p.sign(CROSS, w - 29, 26)
+    p.sign(if wide { SHRINK } else { GROW }, w - 71, 26)
     p.look.box(1, 52, w - 2, 1, 0, c.active)
 
+    p.basics(u, SMALL_W.to_i32())
+    // the desktop may still show the old size for a moment
+    if wide && w >= WIDE_W.to_i32() {
+        p.look.box(420, 53, 1, 529, 0, c.active)
+        p.look.box(840, 53, 1, 529, 0, c.active)
+        p.graphs(u, 420)
+        p.ram_list(u, 840)
+        p.look.box(1, 582, w - 2, 1, 0, c.active)
+        p.facts(u)
+    }
+}
+
+/// What the small window shows, and the left third of the expanded one.
+priv fn Panel.basics(mut p: Panel, u: Usage, w: i32) needs { std.sys.Fs } {
+    let c = p.colors
     p.sign(CHIP, 41, 100)
-    let _ = p.say(NORMAL, "Processor", TEXT, 86, 90, false, c.dim_text)
+    let _ = p.say(NORMAL, "CPU", TEXT, 86, 90, false, c.dim_text)
     let _ = p.say(BIG, u.cpu.text, TEXT, 122, 90, false, c.fg)
     let _ = p.say(SMALL, u.speed, TEXT, 147, 90, false, c.dim_text)
-    let gw = w - 176 - 54
-    p.look.box(176, 70, gw, 70, 5, c.active)
-    p.look.box(177, 71, gw - 2, 68, 4, c.bg)
-    // a full minute is wide, a new graph grows in from the right
-    let wide = (gw - 4) * (u.history.len().to_i32() - 1) / (HISTORY.to_i32() - 1)
-    let from = px(k, 176 + gw - 2 - wide)
-    p.look.canvas.graph(u.history, from, px(k, 72), px(k, 176 + gw - 2) - from, px(k, 138) - px(k, 72)
-        2.0 * k.to_f32() / 120.0, c.accent, c.tint)
+    p.graph(u.history, [], 176, 70, w - 176 - 54, 70)
     let _ = p.say(SMALL, "100%", w - 46, 80, 40, false, c.dim_text)
     let _ = p.say(SMALL, "50%", w - 46, 110, 40, false, c.dim_text)
     let _ = p.say(SMALL, "0%", w - 46, 140, 40, false, c.dim_text)
     p.line(166, w)
 
-    p.meter(RAM, "Memory", u.memory, 166, w)
+    p.meter(RAM, "RAM", u.memory, 166, w)
     p.line(234, w)
-    p.meter(DRIVE, "Disk", u.disk, 234, w)
+    p.meter(DRIVE, "Storage", u.disk, 234, w)
     p.line(302, w)
 
     p.sign(NET, 41, 336)
@@ -164,27 +206,86 @@ pub fn Panel.paint(mut p: Panel, u: Usage, always: bool, hover: Spot, w: i32, h:
     p.line(370, w)
 
     p.sign(LIST, 33, 396)
-    let _ = p.say(STRONG, "Top 5 Apps", 60, 402, 200, false, c.fg)
+    let _ = p.say(STRONG, "Top 5 Apps", 60, 402, 140, false, c.fg)
+    let _ = p.say(NORMAL, "CPU use", w - 16, 402, 100, true, c.dim_text)
     if u.top.is_empty() { let _ = p.say(NORMAL, "\u{2026}", 76, 436, 100, false, c.dim_text) }
     for i in 0..u.top.len() {
         let y = 415 + i.to_i32() * 32
-        let app = "${u.top[i].id}.desktop"
         let tenths = u.top[i].tenths
-        let at = p.look.icon(app)
-        p.look.canvas.blit(p.look.icons[at].img, px(k, LEFT), px(k, y + 3))
-        let letter = p.look.icons[at].letter.clone()
-        if !letter.is_empty() { p.look.write_centered(letter, LEFT, APP_ICON, y + 21, 0xFFFFFFFF) }
-        let name = p.look.index.name(app)
-        let _ = p.say(NORMAL, name, 60, y + 22, 142, false, c.fg)
+        p.app(u.top[i].id, LEFT, y, 142)
         let (a, b) = (tenths / 10, tenths % 10)
         let _ = p.say(NORMAL, "$a.$b%", 264, y + 22, 56, true, c.fg)
         // full at the busiest app, but a nearly idle PC keeps short bars
         p.fill(280, y + 12, w - 280 - 16, 9, tenths, std.num.max(u.top[0].tenths, 100), c.accent)
     }
-    p.line(582, w)
+}
 
-    if hover == Spot.Always { p.look.box(8, SWITCH_Y, w - 16, SWITCH_H - 7, 10, c.hover) }
-    p.look.box(LEFT, SWITCH_Y + 12, 52, 28, 14, if always { c.accent } else { c.dim })
-    p.look.box(if always { LEFT + 27 } else { LEFT + 3 }, SWITCH_Y + 15, 22, 22, 11, 0xFFFFFFFF)
-    let _ = p.say(NORMAL, "Always show the taskbar", 86, SWITCH_Y + 32, w - 100, false, c.fg)
+/// The middle of the expanded window, 420 wide from `x`.
+priv fn Panel.graphs(mut p: Panel, u: Usage, x: i32) needs { std.sys.Fs } {
+    let c = p.colors
+    let left = x + 18
+    let right = x + 402
+    let _ = p.say(STRONG, "CPU threads", left, 82, 150, false, c.fg)
+    // shortcut: 16 threads fit, group them when a PC with more matters
+    let n = std.num.min(u.cores.len(), 16).to_i32()
+    let _ = p.say(NORMAL, "${u.cores.len()} threads", right, 82, 120, true, c.dim_text)
+    let rows = std.num.max((n + 1) / 2, 1)
+    let step = std.num.min(134 / rows, 32)
+    for i in 0..n {
+        let cx = if i < rows { left } else { x + 218 }
+        let y = 94 + i % rows * step
+        let share = u.cores[i.to_u64()]
+        let _ = p.say(SMALL, "${i + 1}", cx, y + 14, 20, false, c.dim_text)
+        p.fill(cx + 22, y + 5, 118, 9, share, 100, if share >= 90 { c.warn } else { c.accent })
+        let _ = p.say(SMALL, "${std.num.max(share, 0)}%", cx + 184, y + 14, 40, true, c.fg)
+    }
+    p.look.box(x + 14, 234, 392, 1, 0, c.active)
+
+    let _ = p.say(STRONG, "RAM, last minute", left, 262, 200, false, c.fg)
+    let _ = p.say(NORMAL, u.memory.text, right, 262, 160, true, c.dim_text)
+    p.graph(u.ram_history, [], left, 276, 384, 118)
+    p.look.box(x + 14, 408, 392, 1, 0, c.active)
+
+    // 100 KB/s at least, so that a quiet network looks quiet
+    let peak: f32 = 100000.0
+    for v in u.down_history { peak = std.num.max(peak, v) }
+    for v in u.up_history { peak = std.num.max(peak, v) }
+    let top = rate(peak.to_u64(), SECOND)
+    let _ = p.say(STRONG, "Network, last minute", left, 436, 200, false, c.fg)
+    let _ = p.say(NORMAL, "top line $top", right, 436, 170, true, c.dim_text)
+    p.graph(u.down_history.map { v => v / peak }, u.up_history.map { v => v / peak }, left, 450, 384, 98)
+    p.look.box(left, 562, 14, 3, 1, c.accent)
+    let _ = p.say(SMALL, "Download", left + 20, 568, 80, false, c.dim_text)
+    p.look.box(left + 110, 562, 14, 3, 1, c.dim_text)
+    let _ = p.say(SMALL, "Upload", left + 130, 568, 80, false, c.dim_text)
+}
+
+/// The right of the expanded window, 420 wide from `x`.
+priv fn Panel.ram_list(mut p: Panel, u: Usage, x: i32) needs { std.sys.Fs } {
+    let c = p.colors
+    p.sign(LIST, x + 33, 76)
+    let _ = p.say(STRONG, "Apps by RAM", x + 60, 82, 200, false, c.fg)
+    let _ = p.say(NORMAL, "RAM use", x + 404, 82, 100, true, c.dim_text)
+    if u.by_ram.is_empty() { let _ = p.say(NORMAL, "\u{2026}", x + 60, 118, 100, false, c.dim_text) }
+    for i in 0..u.by_ram.len() {
+        let y = 96 + i.to_i32() * 34
+        p.app(u.by_ram[i].id, x + LEFT, y, 142)
+        let _ = p.say(NORMAL, amount(u.by_ram[i].ram), x + 282, y + 22, 76, true, c.fg)
+        p.fill(x + 298, y + 12, 106, 9, share(u.by_ram[i].ram, u.by_ram[0].ram), 100, c.accent)
+    }
+}
+
+/// The strip at the bottom of the expanded window.
+priv fn Panel.facts(mut p: Panel, u: Usage) needs { std.sys.Fs } {
+    let c = p.colors
+    let swap = if u.swap.percent < 0 { "none" } else { u.swap.text.clone() }
+    let heat = if u.temperature.is_empty() { "\u{2026}" } else { u.temperature.clone() }
+    let facts: [(str, str, i32); 4] = [
+        ("CPU model", u.model.clone(), 20), ("CPU temperature", move heat, 560)
+        ("Swap", move swap, 790), ("PC on for", u.uptime.clone(), 1010)
+    ]
+    for (name, value, x) in facts {
+        let used = p.say(NORMAL, name, x, 617, 160, false, c.dim_text)
+        let _ = p.say(NORMAL, value, x + used + 10, 617, 400 - used, false, c.fg)
+    }
 }

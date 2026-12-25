@@ -40,12 +40,6 @@ export default class BloodTaskbar {
         this._favorites = AppFavorites.getAppFavorites();
         // One pixel at the screen edge that brings the bar in, or the bar's copy in the overview.
         this._edge = new St.Widget({reactive: true});
-        // The settings window makes and removes this file.
-        const config = GLib.build_filenamev([GLib.get_user_config_dir(), 'blood-taskbar']);
-        GLib.mkdir_with_parents(config, 0o700);
-        this._alwaysFile = Gio.File.new_for_path(`${config}/always-show`);
-        this._monitor = this._alwaysFile.monitor_file(Gio.FileMonitorFlags.NONE, null);
-        this._monitor.connect('changed', () => this._readAlways());
         this._taps = [];
         this._history = [];
         this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS, {
@@ -90,7 +84,6 @@ export default class BloodTaskbar {
             'hidden', () => this._mirror(false), this);
         Main.layoutManager.panelBox.connectObject('notify::height', () => this._place(), this);
         global.display.list_all_windows().forEach(win => this._watch(win));
-        this._readAlways();
         this._place();
         this._start();
     }
@@ -112,14 +105,12 @@ export default class BloodTaskbar {
         proc?.force_exit();
         this._dbus.unexport();
         this._edge.destroy();
-        this._strut?.destroy();
-        this._monitor.cancel();
         delete Main.overview.dash._adjustIconSize;
         Main.overview.dash.set_height(-1);
         Main.overview.dash.show();
         this._restoreUbuntuDock();
         this._menu = this._anchor = null;
-        this._edge = this._strut = this._monitor = this._dbus = this._settings = this._tracker = this._favorites = null;
+        this._edge = this._dbus = this._settings = this._tracker = this._favorites = null;
     }
 
     // The shell may enable the dock before or after us, and turns both off and on in between. So its
@@ -176,28 +167,12 @@ export default class BloodTaskbar {
         this._reveal(true, null);
     }
 
-    // Always shown: the bar never hides, and windows get the space beside it.
-    _readAlways() {
-        const always = this._alwaysFile.query_exists(null);
-        if (always === !!this._strut)
-            return;
-        this._strut?.destroy();
-        this._strut = null;
-        if (always) {
-            this._strut = new St.Widget();
-            Main.layoutManager.addChrome(this._strut, {affectsStruts: true});
-            this._place();
-        } else {
-            this._hideSoon();
-        }
-    }
-
     // For finding faults on a running desktop.
     _describe() {
         const actor = this._window?.get_compositor_private();
         const r = this._window?.get_frame_rect();
         return JSON.stringify({
-            shown: this._shown, always: !!this._strut, overview: Main.overview.visible, x: actor?.translation_x,
+            shown: this._shown, overview: Main.overview.visible, x: actor?.translation_x,
             mapped: actor?.mapped, frame: r && [r.x, r.y, r.width, r.height],
             edge: [this._edge.x, this._edge.y, this._edge.width, this._edge.height],
             edgeVisible: this._edge.visible, edgeReactive: this._edge.reactive,
@@ -212,7 +187,7 @@ export default class BloodTaskbar {
     // Slides the bar in or out. The edge pixel is off while the bar is in, so clicks there reach the bar.
     _reveal(on, stay = HIDE_DELAY_MS) {
         const overview = Main.overview.visible;
-        const shown = (on || !!this._strut) && !overview;
+        const shown = on && !overview;
         if (shown !== this._shown) {
             const time = GLib.DateTime.new_now_local().format('%T');
             this._history = [...this._history,
@@ -232,7 +207,7 @@ export default class BloodTaskbar {
 
     // The pointer can miss the bar while it slides in, so each reveal checks once as well.
     _hideSoon(delay = HIDE_DELAY_MS) {
-        if (this._hideId || !this._shown || this._strut)
+        if (this._hideId || !this._shown)
             return;
         this._hideId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
             this._hideId = 0;
@@ -312,8 +287,20 @@ export default class BloodTaskbar {
             return this._adopt(win);
         const signals = ['unmanaged', ...['title', 'minimized', 'appears-focused',
             'demands-attention', 'urgent', 'skip-taskbar'].map(name => `notify::${name}`)];
-        win.connectObject(...signals.flatMap(name => [name, () => this._queueSync()]), this);
+        win.connectObject(...signals.flatMap(name => [name, () => this._queueSync()]),
+            'size-changed', () => this._center(win), this);
         this._queueSync();
+    }
+
+    // The app's own window grows from its corner when expanded, which could leave the screen.
+    _center(win) {
+        const r = win.get_frame_rect();
+        if (win.get_wm_class() !== 'blood-taskbar' || win._bloodWidth === r.width)
+            return;
+        win._bloodWidth = r.width;
+        const area = win.get_work_area_current_monitor();
+        win.move_frame(false, area.x + Math.max(0, Math.floor((area.width - r.width) / 2)),
+            area.y + Math.max(0, Math.floor((area.height - r.height) / 2)));
     }
 
     // Before the window maps: a dock type gets neither the open animation nor the focus.
@@ -346,8 +333,6 @@ export default class BloodTaskbar {
         this._width = Math.round(monitor.width / scale);
         this._edge.set_position(x, y);
         this._edge.height = h;
-        this._strut?.set_position(x, y);
-        this._strut?.set_size(w, h);
         this._reveal(this._shown, null);
         this._queueSync();
         const frame = this._window?.get_frame_rect();

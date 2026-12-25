@@ -75,10 +75,10 @@ test "taps are queued, malformed ones ignored" {
     assert m.taps[1].y == -1.0
 }
 
-test "the settings window knows its close button, title bar and switch" {
+test "the app window knows its close button, title bar and expand button" {
     assert spot_at(400.0, 20.0, 420.0) == Spot.Close
     assert spot_at(100.0, 20.0, 420.0) == Spot.Drag
-    assert spot_at(100.0, 615.0, 420.0) == Spot.Always
+    assert spot_at(350.0, 20.0, 420.0) == Spot.Expand
     assert spot_at(100.0, 100.0, 420.0) == Spot.Nothing
     assert spot_at(-1.0, -1.0, 420.0) == Spot.Nothing
 }
@@ -91,9 +91,9 @@ test "usage is read from the kernel's text" {
     assert cpu(Ticks { busy: 0, total: 0 }, b).percent == -1
     assert cpu(b, a).percent == -1
     assert ticks("junk").total == 0
-    let m = memory("MemTotal:       16777216 kB\nMemFree:  1 kB\nMemAvailable:   12582912 kB\n")
+    let m = ram("MemTotal:       16777216 kB\nMemFree:  1 kB\nMemAvailable:   12582912 kB\n")
     assert m.percent == 25 && m.text == "4.0 / 16.0 GB"
-    assert memory("").percent == -1
+    assert ram("").percent == -1
 }
 
 test "network traffic and its speed" {
@@ -136,4 +136,15 @@ test "two entries with one name count as one app" {
     add_time(mut all, AppTime { id: "t3code", name: "T3", used: 5, pid: "" })
     add_time(mut all, AppTime { id: "com.T3", name: "T3", used: 7, pid: "9" })
     assert all.len() == 1 && all[0].used == 12 && all[0].pid == "9"
+}
+
+test "cores, sizes and times in the expanded window" {
+    let c = core_ticks("cpu  9 0 0 9 0 0 0 0 0 0\ncpu0 1 0 0 3 0 0 0 0 0 0\ncpu1 2 0 0 2 0 0 0 0 0 0\nintr 5\n")
+    assert c.len() == 2 && c[1].busy == 2 && c[1].total == 4
+    assert amount(891289600) == "850 MB" && amount(1288490189) == "1.2 GB"
+    assert span(59) == "0 min" && span(11520) == "3 h 12 min" && span(90000) == "1 d 1 h"
+    let all: Vec<AppTime> = []
+    for i in 0..4u64 { all.push(AppTime { id: "a$i", name: "a$i", used: 0, pid: "", ram: i }) }
+    let r = by_ram(all, 2)
+    assert r.len() == 2 && r[0].id == "a3" && r[1].id == "a2"
 }

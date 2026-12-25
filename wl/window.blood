@@ -164,6 +164,18 @@ pub fn Window.open(title: str, app_id: str, w: u32, h: u32) -> Window needs { Sy
     win
 }
 
+/// Changes the size and keeps the user and the desktop from choosing another. A Configure event follows.
+pub fn Window.resize(mut win: Window, w: u32, h: u32, mut out: Vec<Event>) needs { Sys }
+    requires w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE
+{
+    win.w = w
+    win.h = h
+    put(mut win.out, win.toplevel, 7, [w, h])
+    put(mut win.out, win.toplevel, 8, [w, h])
+    if win.configured { win.tell_size(mut out) }
+    win.flush()
+}
+
 /// Lets the pointer move the window. Only works right after a Button event with `pressed`.
 pub fn Window.drag(mut win: Window) needs { Sys } {
     put(mut win.out, win.toplevel, 5, [win.seat, win.press])
