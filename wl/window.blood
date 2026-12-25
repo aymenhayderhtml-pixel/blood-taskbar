@@ -1,0 +1,511 @@
+namespace wl
+
+@derive(Copy)
+pub enum Event {
+    Configure { w: u32, h: u32, scale120: u32 }
+    Motion { x: f64, y: f64 }
+    Leave
+    Button { button: u32, pressed: bool }
+    Scroll { dy: f64 }
+    Frame
+    Close
+}
+
+/// Why the window could not be opened.
+pub struct OpenError { pub why: str }
+
+@derive(Copy) @repr(C)
+pub struct PollFd { fd: i32, events: i16, revents: i16 }
+
+@derive(Copy) @repr(C)
+pub struct MsgHdr { name: u64, namelen: u32, p0: u32, iov: u64, iovlen: u64, control: u64, controllen: u64, flags: i32, p1: i32 }
+
+pub extern service Sys {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket";
+    fn connect(fd: i32, @ptr addr: [u8], len: u32) -> i32 fails { std.os.Errno } = "connect";
+    fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
+    fn poll(mut p: PollFd, n: u64, ms: i32) -> i32 = "poll";
+    fn recv(fd: i32, @ptr mut buf: [u8], n: u64, flags: i32) -> i64 fails { std.os.Errno } = "recv";
+    fn send(fd: i32, @ptr buf: [u8], n: u64, flags: i32) -> i64 fails { std.os.Errno } = "send";
+    fn sendmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
+    fn write(fd: i32, @ptr buf: [u8], n: u64) -> i64 = "write";
+    fn pwrite(fd: i32, @ptr px: [u32], n: u64, off: i64) -> i64 fails { std.os.Errno } = "pwrite";
+    fn close(fd: i32) -> i32 = "close";
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
+    fn ftruncate(fd: i32, size: i64) -> i32 fails { std.os.Errno } = "ftruncate";
+    fn calloc(n: u64, size: u64) -> u64 = "calloc";
+    fn free(p: u64) = "free";
+    fn memcpy(dst: u64, @ptr src: [u64], n: u64) -> u64 = "memcpy";
+}
+
+priv const POLLIN: i16 = 1
+priv const POLLOUT: i16 = 4
+priv const DONTWAIT_NOSIGNAL: i32 = 0x4040
+priv const DISPLAY: u32 = 1
+priv const REGISTRY: u32 = 2
+priv const SYNC: u32 = 3
+priv const MAX_SIDE: u32 = 16384
+
+@derive(Copy)
+priv struct Buffer { id: u32 = 0, busy: bool = false }
+
+@derive(Copy)
+priv struct Global { name: u32 = 0, version: u32 = 0 }
+
+pub linear struct Window {
+    priv fd: i32
+    priv inbox: Vec<u8>
+    priv have: u64 = 0
+    priv out: std.bytes.Bytes
+    priv dead: bool = false
+    priv next_id: u32 = 4
+    priv free_ids: Vec<u32>
+    priv synced: bool = false
+
+    priv g_compositor: Global = Global {}
+    priv g_shm: Global = Global {}
+    priv g_wm: Global = Global {}
+    priv g_seat: Global = Global {}
+    priv g_viewporter: Global = Global {}
+    priv g_fractional: Global = Global {}
+    priv g_cursor: Global = Global {}
+
+    priv shm: u32 = 0
+    priv wm: u32 = 0
+    priv seat: u32 = 0
+    priv cursors: u32 = 0
+    priv surface: u32 = 0
+    priv viewport: u32 = 0
+    priv fractional: u32 = 0
+    priv xdg_surface: u32 = 0
+    priv toplevel: u32 = 0
+    priv pointer: u32 = 0
+    priv cursor: u32 = 0
+    priv press: u32 = 0
+
+    priv w: u32
+    priv h: u32
+    priv scale: u32 = 120
+    priv next_w: u32 = 0
+    priv next_h: u32 = 0
+    priv configured: bool = false
+    /// The last Configure has been answered with a present.
+    priv drawn: bool = false
+
+    priv mem: i32 = -1
+    priv buf_w: u32 = 0
+    priv buf_h: u32 = 0
+    priv bufs: [Buffer; 2]
+    /// A present was dropped because both buffers were busy.
+    priv starved: bool = false
+}
+
+priv fn window_on(fd: i32, w: u32, h: u32) -> Window {
+    Window {
+        fd, w, h
+        inbox: Vec.filled<u8>(MAX_MESSAGE, 0)
+        out: std.bytes.Bytes.new()
+        free_ids: []
+        bufs: [Buffer {}, Buffer {}]
+    }
+}
+
+priv fn dial() -> i32 needs { Sys, std.sys.Env } fails { OpenError } {
+    if std.sys.Env.var("WAYLAND_SOCKET") is .Some(s) {
+        let n = std.num.parse_u64(s) catch { _ => fail OpenError { why: "WAYLAND_SOCKET is not a number" } }
+        if n > 0x7fffffff { fail OpenError { why: "WAYLAND_SOCKET is out of range" } }
+        let _ = Sys.fcntl(n.to_i32(), 2, 1) catch { std.os.Errno { code } => fail OpenError { why: "WAYLAND_SOCKET is not open (errno $code)" } }
+        return n.to_i32()
+    }
+    let .Some(name) = std.sys.Env.var("WAYLAND_DISPLAY") else { fail OpenError { why: "WAYLAND_DISPLAY is not set" } }
+    let path = name.clone()
+    if !name.starts_with("/") {
+        let .Some(dir) = std.sys.Env.var("XDG_RUNTIME_DIR") else { fail OpenError { why: "XDG_RUNTIME_DIR is not set" } }
+        path = "$dir/$name"
+    }
+    if path.len() > 107 { fail OpenError { why: "socket path is too long: $path" } }
+    let addr = std.bytes.Bytes.new()
+    addr.push_u16_le(1)
+    addr.push_str(path)
+    addr.push_byte(0)
+    let fd = Sys.socket(1, 0x80001, 0) catch { std.os.Errno { code } => fail OpenError { why: "socket: errno $code" } }
+    let _ = Sys.connect(fd, addr, addr.len().to_u32()) catch {
+        std.os.Errno { code } => {
+            let _ = Sys.close(fd)
+            fail OpenError { why: "cannot connect to $path: errno $code" }
+        }
+    }
+    fd
+}
+
+/// Connects and asks for the window. The first Configure event says when to present.
+pub fn Window.open(title: str, app_id: str, w: u32, h: u32) -> Window needs { Sys, std.sys.Env } fails { OpenError } {
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE { fail OpenError { why: "bad window size" } }
+    // A request holds at most 4096 bytes.
+    if title.len() > 1024 || app_id.len() > 1024 { fail OpenError { why: "title or app id is too long" } }
+    let win = window_on(dial()?, w, h)
+    put(mut win.out, DISPLAY, 1, [REGISTRY])
+    put(mut win.out, DISPLAY, 0, [SYNC])
+    let events: Vec<Event> = []
+    win.pump(mut events)
+    while !win.synced && !win.dead {
+        let p = PollFd { fd: win.fd, events: POLLIN, revents: 0 }
+        // No timeout: a shell that is still starting can take seconds, and a dead one closes the socket.
+        let _ = Sys.poll(mut p, 1, -1)
+        win.pump(mut events)
+    }
+    let ok = win.synced && !win.dead && win.g_compositor.version >= 4 && win.g_shm.version > 0 && win.g_wm.version > 0
+    if !ok {
+        win.close()
+        fail OpenError { why: "compositor did not offer wl_compositor 4, wl_shm and xdg_wm_base" }
+    }
+    win.create(title, app_id)
+    win.flush()
+    win
+}
+
+/// Lets the pointer move the window. Only works right after a Button event with `pressed`.
+pub fn Window.drag(mut win: Window) needs { Sys } {
+    put(mut win.out, win.toplevel, 5, [win.seat, win.press])
+    win.flush()
+}
+
+pub fn Window.raw_fd(win: Window) -> i32 { win.fd }
+
+priv fn Window.new_id(mut win: Window) -> u32 {
+    if win.free_ids.len() > 0 {
+        let id = win.free_ids[win.free_ids.len() - 1]
+        win.free_ids.truncate(win.free_ids.len() - 1)
+        return id
+    }
+    win.next_id += 1
+    win.next_id - 1
+}
+
+/// Binds a global when it was offered, else returns 0.
+priv fn Window.bind(mut win: Window, g: Global, interface: str, version: u32) -> u32 {
+    if g.version == 0 { return 0 }
+    let id = win.new_id()
+    put_header(mut win.out, REGISTRY, 0, 16 + padded(interface))
+    win.out.push_u32_le(g.name)
+    put_text(mut win.out, interface)
+    win.out.push_u32_le(std.num.min(g.version, version))
+    win.out.push_u32_le(id)
+    id
+}
+
+priv fn Window.create(mut win: Window, title: str, app_id: str) {
+    let compositor = win.bind(win.g_compositor, "wl_compositor", 4)
+    win.shm = win.bind(win.g_shm, "wl_shm", 1)
+    win.wm = win.bind(win.g_wm, "xdg_wm_base", 1)
+    win.seat = win.bind(win.g_seat, "wl_seat", 5)
+    win.cursors = win.bind(win.g_cursor, "wp_cursor_shape_manager_v1", 1)
+    let viewporter = win.bind(win.g_viewporter, "wp_viewporter", 1)
+
+    win.surface = win.new_id()
+    put(mut win.out, compositor, 0, [win.surface])
+    // Without a viewport the buffer size is the logical size, so a fractional scale is of no use.
+    if viewporter != 0 {
+        win.viewport = win.new_id()
+        put(mut win.out, viewporter, 1, [win.viewport, win.surface])
+        let scales = win.bind(win.g_fractional, "wp_fractional_scale_manager_v1", 1)
+        if scales != 0 {
+            win.fractional = win.new_id()
+            put(mut win.out, scales, 1, [win.fractional, win.surface])
+        }
+    }
+    win.xdg_surface = win.new_id()
+    put(mut win.out, win.wm, 2, [win.xdg_surface, win.surface])
+    win.toplevel = win.new_id()
+    put(mut win.out, win.xdg_surface, 1, [win.toplevel])
+    put_header(mut win.out, win.toplevel, 2, 4 + padded(title))
+    put_text(mut win.out, title)
+    put_header(mut win.out, win.toplevel, 3, 4 + padded(app_id))
+    put_text(mut win.out, app_id)
+    put(mut win.out, win.surface, 6, [])
+}
+
+/// Sends what the socket takes. The rest goes out on the next call.
+priv fn Window.flush(mut win: Window) needs { Sys } {
+    while win.out.len() > 0 {
+        let n = Sys.send(win.fd, win.out, win.out.len(), DONTWAIT_NOSIGNAL) catch {
+            std.os.Errno { code } if code == std.os.EINTR => 0
+            std.os.Errno { code } if code == std.os.EAGAIN => return
+            // The reason is still in the receive queue, so pump reports it.
+            std.os.Errno { .. } => {
+                win.out.clear()
+                return
+            }
+        }
+        win.out.consume(n.to_u64())
+    }
+}
+
+/// Reads and handles everything that has arrived. Never blocks.
+pub fn Window.pump(mut win: Window, mut out: Vec<Event>) needs { Sys } {
+    if win.dead { return }
+    win.flush()
+    while !win.dead {
+        // A plain recv makes the kernel close any descriptor that comes along.
+        let room = MAX_MESSAGE - win.have
+        let n = Sys.recv(win.fd, mut win.inbox.items.slice_mut(win.have, MAX_MESSAGE), room, DONTWAIT_NOSIGNAL) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            std.os.Errno { code } if code == std.os.EAGAIN => break
+            std.os.Errno { .. } => 0
+        }
+        if n <= 0 {
+            win.die("connection closed by the compositor", mut out)
+            break
+        }
+        win.have += n.to_u64()
+        win.handle_inbox(mut out)
+        if n.to_u64() < room { break }
+    }
+    win.flush()
+}
+
+priv fn Window.die(mut win: Window, why: str, mut out: Vec<Event>) needs { Sys } {
+    let line = "wl: $why\n"
+    let _ = Sys.write(2, std.bytes.of_str(line), line.len())
+    win.dead = true
+    out.push(.Close)
+}
+
+/// Handles the complete messages and moves a partial one to the front.
+priv fn Window.handle_inbox(mut win: Window, mut out: Vec<Event>) needs { Sys } {
+    let inbox = std.mem.take(mut win.inbox)
+    let at: u64 = 0
+    try {
+        while next_message(inbox[at..win.have])? is .Some(m) {
+            win.handle(m, inbox[at + 8..at + m.size], mut out)?
+            at += m.size
+            if win.dead { break }
+        }
+    } catch { Malformed {} => win.die("malformed message", mut out) }
+    for i in at..win.have { inbox[i - at] = inbox[i] }
+    win.have -= at
+    win.inbox = move inbox
+}
+
+priv fn Window.handle(mut win: Window, m: Header, b: [u8], mut out: Vec<Event>) needs { Sys } fails { Malformed } {
+    // Object 0 is null, and 0 also marks the objects this window does not have.
+    if m.id == 0 { fail Malformed {} }
+    if m.id == DISPLAY {
+        if m.op == 0 {
+            let object = arg(b, 0)?
+            let code = arg(b, 1)?
+            let text = text_arg(b, 2)?
+            win.die("protocol error $code on object $object: $text", mut out)
+        } else if m.op == 1 {
+            win.free_ids.push(arg(b, 0)?)
+        }
+    } else if m.id == REGISTRY {
+        if m.op == 0 { win.add_global(b)? }
+    } else if m.id == SYNC {
+        win.synced = true
+    } else if m.id == win.wm {
+        if m.op == 0 { put(mut win.out, win.wm, 3, [arg(b, 0)?]) }
+    } else if m.id == win.toplevel {
+        if m.op == 0 {
+            win.next_w = arg(b, 0)?
+            win.next_h = arg(b, 1)?
+        } else if m.op == 1 {
+            out.push(.Close)
+        }
+    } else if m.id == win.xdg_surface {
+        if m.op == 0 { win.configure(arg(b, 0)?, mut out) }
+    } else if m.id == win.fractional {
+        let scale = arg(b, 0)?
+        if m.op == 0 && scale > 0 && scale <= 1200 && scale != win.scale {
+            win.scale = scale
+            if win.configured { win.tell_size(mut out) }
+        }
+    } else if m.id == win.seat {
+        if m.op == 0 { win.set_pointer(arg(b, 0)? & 1 != 0, mut out) }
+    } else if m.id == win.pointer {
+        win.handle_pointer(m.op, b, mut out)?
+    } else if m.op == 0 {
+        for i in 0..2 {
+            if win.bufs[i].id == m.id {
+                win.bufs[i].busy = false
+                if win.starved {
+                    win.starved = false
+                    out.push(.Frame)
+                }
+            }
+        }
+    }
+}
+
+priv fn Window.add_global(mut win: Window, b: [u8]) fails { Malformed } {
+    let name = text_arg(b, 1)?
+    let g = Global { name: arg(b, 0)?, version: arg(b, 1 + text_words(b, 1)?)? }
+    match name {
+        "wl_compositor" => win.g_compositor = g
+        "wl_shm" => win.g_shm = g
+        "xdg_wm_base" => win.g_wm = g
+        "wl_seat" => win.g_seat = g
+        "wp_viewporter" => win.g_viewporter = g
+        "wp_fractional_scale_manager_v1" => win.g_fractional = g
+        "wp_cursor_shape_manager_v1" => win.g_cursor = g
+        _ => {}
+    }
+}
+
+priv fn Window.tell_size(mut win: Window, mut out: Vec<Event>) {
+    win.drawn = false
+    out.push(.Configure { w: win.w, h: win.h, scale120: win.scale })
+}
+
+priv fn Window.configure(mut win: Window, serial: u32, mut out: Vec<Event>) {
+    put(mut win.out, win.xdg_surface, 4, [serial])
+    // Zero means the client chooses, which is the size it already has.
+    let w = if win.next_w == 0 || win.next_w > MAX_SIDE { win.w } else { win.next_w }
+    let h = if win.next_h == 0 || win.next_h > MAX_SIDE { win.h } else { win.next_h }
+    let resized = w != win.w || h != win.h
+    if resized {
+        win.w = w
+        win.h = h
+    }
+    if resized || !win.configured {
+        win.configured = true
+        win.tell_size(mut out)
+    } else if win.drawn {
+        // Only the window state changed: apply the ack without a repaint.
+        put(mut win.out, win.surface, 6, [])
+    }
+}
+
+priv fn Window.set_pointer(mut win: Window, present: bool, mut out: Vec<Event>) {
+    if present && win.pointer == 0 {
+        win.pointer = win.new_id()
+        put(mut win.out, win.seat, 0, [win.pointer])
+        if win.cursors != 0 {
+            win.cursor = win.new_id()
+            put(mut win.out, win.cursors, 1, [win.cursor, win.pointer])
+        }
+    } else if !present && win.pointer != 0 {
+        if win.cursor != 0 { put(mut win.out, win.cursor, 0, []) }
+        if win.g_seat.version >= 3 { put(mut win.out, win.pointer, 1, []) }
+        win.pointer = 0
+        win.cursor = 0
+        out.push(.Leave)
+    }
+}
+
+priv fn fixed(v: u32) -> f64 { v.to_i32().to_f64() / 256.0 }
+
+priv fn Window.handle_pointer(mut win: Window, op: u32, b: [u8], mut out: Vec<Event>) fails { Malformed } {
+    if op == 0 {
+        let at = Event.Motion { x: fixed(arg(b, 2)?), y: fixed(arg(b, 3)?) }
+        if win.cursor != 0 { put(mut win.out, win.cursor, 1, [arg(b, 0)?, 1]) }
+        out.push(at)
+    } else if op == 1 {
+        out.push(.Leave)
+    } else if op == 2 {
+        out.push(.Motion { x: fixed(arg(b, 1)?), y: fixed(arg(b, 2)?) })
+    } else if op == 3 {
+        win.press = arg(b, 0)?
+        out.push(.Button { button: arg(b, 2)?, pressed: arg(b, 3)? == 1 })
+    } else if op == 4 {
+        if arg(b, 1)? == 0 { out.push(.Scroll { dy: fixed(arg(b, 2)?) }) }
+    }
+}
+
+/// Shows `px`, which holds w * h device pixels. When both buffers are still with the compositor
+/// nothing is shown and a Frame event asks for a new present once one is free.
+pub fn Window.present(mut win: Window, px: [u32], w: u32, h: u32) needs { Sys }
+    requires w > 0 && h > 0 && w <= 32767 && h <= 32767 && px.len() >= w.to_u64() * h.to_u64()
+{
+    if win.dead || !win.configured { return }
+    if w != win.buf_w || h != win.buf_h {
+        win.make_buffers(w, h) catch {
+            std.os.Errno { code } => {
+                let line = "wl: cannot allocate window buffers: errno $code\n"
+                let _ = Sys.write(2, std.bytes.of_str(line), line.len())
+                return
+            }
+        }
+    }
+    let i: u64 = if !win.bufs[0].busy { 0 } else { 1 }
+    if win.bufs[i].busy {
+        win.starved = true
+        return
+    }
+    win.starved = false
+    let size = w.to_u64() * h.to_u64() * 4
+    let done: u64 = 0
+    while done < size {
+        let n = Sys.pwrite(win.mem, px[done / 4..], size - done, (i * size + done).to_i64()) catch {
+            std.os.Errno { code } if code == std.os.EINTR => 0
+            std.os.Errno { .. } => return
+        }
+        // Resume on a whole pixel.
+        done += n.to_u64() / 4 * 4
+    }
+    win.bufs[i].busy = true
+    win.drawn = true
+    put(mut win.out, win.surface, 1, [win.bufs[i].id, 0, 0])
+    if win.viewport != 0 { put(mut win.out, win.viewport, 2, [win.w, win.h]) }
+    put(mut win.out, win.surface, 9, [0, 0, w, h])
+    put(mut win.out, win.surface, 6, [])
+    win.flush()
+}
+
+priv fn Window.make_buffers(mut win: Window, w: u32, h: u32) needs { Sys } fails { std.os.Errno } {
+    let size = w.to_u64() * h.to_u64() * 4
+    if size * 2 > 0x7fffffff { fail std.os.Errno { code: std.os.ENOMEM } }
+    let mem = Sys.memfd_create(c"taskbar", 1)?
+    errdefer Sys.close(mem)
+    let _ = Sys.ftruncate(mem, (size * 2).to_i64())?
+    let pool = win.new_id()
+    win.send_pool(mem, pool, (size * 2).to_u32())?
+    // The compositor keeps its own mapping of the old pool for as long as it needs it.
+    if win.mem >= 0 {
+        let _ = Sys.close(win.mem)
+        for b in win.bufs { put(mut win.out, b.id, 0, []) }
+    }
+    win.mem = mem
+    win.buf_w = w
+    win.buf_h = h
+    for i in 0..2 {
+        let id = win.new_id()
+        win.bufs[i] = Buffer { id }
+        put(mut win.out, pool, 0, [id, i.to_u32() * size.to_u32(), w, h, w * 4, 0])
+    }
+    put(mut win.out, pool, 1, [])
+}
+
+/// wl_shm.create_pool, the one request that carries a descriptor.
+priv fn Window.send_pool(mut win: Window, mem: i32, pool: u32, size: u32) needs { Sys } fails { std.os.Errno } {
+    let a = Sys.calloc(7, 8)
+    if a == 0 { fail std.os.Errno { code: std.os.ENOMEM } }
+    defer Sys.free(a)
+    // iovec, then cmsghdr { len 20, SOL_SOCKET, SCM_RIGHTS } with the descriptor, then the request.
+    let words: [u64; 7] = [
+        a + 40, 16
+        20, 1 | (1 << 32), mem.to_u64()
+        win.shm.to_u64() | (16 << 48), pool.to_u64() | (size.to_u64() << 32)
+    ]
+    let _ = Sys.memcpy(a, words, 56)
+    let msg = MsgHdr { name: 0, namelen: 0, p0: 0, iov: a, iovlen: 1, control: a + 16, controllen: 24, flags: 0, p1: 0 }
+    loop {
+        win.flush()
+        if win.out.len() == 0 {
+            let sent = Sys.sendmsg(win.fd, msg, DONTWAIT_NOSIGNAL) catch {
+                std.os.Errno { code } if code == std.os.EAGAIN || code == std.os.EINTR => 0
+                e => fail e
+            }
+            if sent > 0 { return }
+        }
+        // shortcut: blocks a resize while the compositor's socket is full; queue the descriptor if that ever shows.
+        let p = PollFd { fd: win.fd, events: POLLOUT, revents: 0 }
+        let _ = Sys.poll(mut p, 1, -1)
+    }
+}
+
+pub fn Window.close(move win: Window) needs { Sys } {
+    let Window { fd, mem, .. } = win
+    if mem >= 0 { let _ = Sys.close(mem) }
+    let _ = Sys.close(fd)
+}

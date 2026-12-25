@@ -1,0 +1,78 @@
+namespace bar
+
+pub struct Win { pub id: str, pub focused: bool, pub minimized: bool, pub urgent: bool, pub app: str, pub title: str }
+
+/// `y` is in logical pixels from the top, -1 when the pointer left. Button 0 is a hover.
+@derive(Copy)
+pub struct Tap { pub y: f64, pub button: u32 }
+
+pub struct Model {
+    pub wins: Vec<Win>
+    pub pins: Vec<str>
+    pub dark: bool
+    // clicks and hovers on the overview's copy of the bar, not handled yet
+    pub taps: Vec<Tap>
+    // bytes of a bridge line whose end has not arrived yet
+    priv partial: std.bytes.Bytes
+}
+
+pub fn Model.new() -> Model {
+    Model { wins: [], pins: [], dark: true, taps: [], partial: std.bytes.Bytes.new() }
+}
+
+/// Takes bytes from the bridge in any split and applies every complete line. True when something changed.
+pub fn Model.feed(mut m: Model, bytes: [u8]) -> bool {
+    let changed = false
+    for c in bytes {
+        if c == '\n' {
+            let line = try { m.partial.to_str()? } catch { std.Malformed { .. } => "" }
+            m.partial.clear()
+            if m.apply(line) { changed = true }
+        } else {
+            m.partial.push_byte(c)
+        }
+    }
+    changed
+}
+
+/// Applies one line of the protocol in PLAN.md. Lines that do not fit it are ignored.
+pub fn Model.apply(mut m: Model, line: str) -> bool {
+    let f = line.split("\t")
+    if f.len() == 7 && f[0] == "W" {
+        let w = Win {
+            id: f[1].clone(), focused: f[2] == "1", minimized: f[3] == "1", urgent: f[4] == "1"
+            app: f[5].clone(), title: f[6].clone()
+        }
+        for i in 0..m.wins.len() {
+            if m.wins[i].id == w.id {
+                m.wins[i] = move w
+                return true
+            }
+        }
+        m.wins.push(move w)
+        return true
+    }
+    if f.len() == 3 && f[0] == "T" {
+        let tap = try { Tap { y: std.num.parse_i64(f[1])?.to_f64(), button: std.num.parse_u64(f[2])?.to_u32() } } catch {
+            std.Malformed { .. } | std.Overflow { .. } => return false
+        }
+        m.taps.push(tap)
+        return true
+    }
+    if f.len() != 2 { return false }
+    if f[0] == "R" {
+        let before = m.wins.len()
+        let id = f[1].clone()
+        m.wins.retain { w => w.id != id }
+        return m.wins.len() != before
+    }
+    if f[0] == "F" {
+        m.pins = f[1].split(";").filter { p => !p.is_empty() }
+        return true
+    }
+    if f[0] == "D" {
+        m.dark = f[1] == "1"
+        return true
+    }
+    false
+}

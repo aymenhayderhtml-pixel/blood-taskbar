@@ -1,0 +1,78 @@
+namespace apps
+
+priv const RED_SVG: str = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='40' height='20' fill='#ff0000'/></svg>"
+
+priv fn blank() -> App { App { id: "x", name: "", icon: "" } }
+
+test "only the Desktop Entry group and plain keys count" {
+    let app = blank()
+    parse_desktop("[Other]\nName=No\n[Desktop Entry]\r\n# Name=c\nName[fr]=Non\nName = Files \nIcon=a=b\n=\nbad\n[Desktop Action new]\nName=New\nIcon=no", mut app)
+    assert app.name == "Files"
+    assert app.icon == "a=b"
+}
+
+test "theme folder names" {
+    assert (folder_px("48x48") ?? 0) == 48
+    assert (folder_px("48x48@2x") ?? 0) == 96
+    assert (folder_px("48x48@2") ?? 0) == 96
+    assert folder_px("symbolic").is_none()
+    assert folder_px("99999999999999999999x1").is_none()
+}
+
+test "an svg keeps its aspect and is premultiplied" {
+    let .Some(img) = decode(std.bytes.of_str(RED_SVG).view_of(), 8) else { fail std.NotFound {} }
+    assert img.px.len() == 64
+    assert img.px[0] == 0
+    assert img.px[3 * 8 + 3] == 0xffff0000
+    assert premultiply(200, 128) == 100
+}
+
+test "a png is averaged down" {
+    let two = image.Image { w: 2, h: 2, pixels: [255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0] }
+    let png = image.png_encode(two)?
+    let .Some(img) = decode(png.view_of(), 1) else { fail std.NotFound {} }
+    assert img.px[0] >> 24 >= 127 && img.px[0] >> 24 <= 128
+    assert (img.px[0] >> 16 & 255) == img.px[0] >> 24
+}
+
+test "damaged icons are refused without a trap" {
+    let png = image.png_encode(image.Image { w: 9, h: 7, pixels: Vec.filled<u8>(252, 200) })?
+    for i in 0..png.len() {
+        let bad = png.clone()
+        bad[i] = 255 - bad[i]
+        let _ = decode(bad.view_of(), 16)
+        let _ = decode(png.view_of()[0..i], 16)
+    }
+    let text = std.bytes.of_str(RED_SVG)
+    for i in 0..text.len() {
+        let bad = text.clone()
+        bad[i] = 255 - bad[i]
+        let _ = decode(bad.view_of(), 16)
+        let _ = decode(text.view_of()[0..i], 16)
+    }
+    assert decode([], 16).is_none()
+    assert decode(std.bytes.of_str("not an image").view_of(), 16).is_none()
+}
+
+test "lookup, subfolders, refusal and the cache bound" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        std.sys.Fs.make_dir_all("/d/applications/kde")?
+        std.sys.Fs.make_dir_all("/d/icons/hicolor/scalable/apps")?
+        std.sys.Fs.make_dir_all("/h/.local/share")?
+        std.sys.write_text("/d/applications/kde/foo-bar.desktop", "[Desktop Entry]\nName=Foo\nIcon=foo\n")?
+        std.sys.write_text("/d/secret.desktop", "[Desktop Entry]\nName=Secret\n")?
+        std.sys.write_text("/d/applications/up.desktop", "[Desktop Entry]\nName=Up\nIcon=../../x\n")?
+        std.sys.write_text("/d/icons/hicolor/scalable/apps/foo.svg", RED_SVG)?
+        let ix = Index.load("/h", "/d/:relative")
+        assert ix.name("kde-foo-bar.desktop") == "Foo"
+        assert !ix.is_fallback("kde-foo-bar.desktop", 16)
+        assert ix.name("../secret.desktop") == "../secret"
+        assert ix.name("kde/foo-bar.desktop") == "kde/foo-bar"
+        assert ix.is_fallback("up.desktop", 16)
+        assert ix.name("gone.desktop") == "gone"
+        assert ix.icon("gone.desktop", 0).px.len() == 1
+        for i in 0..100 { let _ = ix.icon("app$i.desktop", 4) }
+        assert ix.icons.len() == 64
+        assert ix.apps.len() == 64
+    }
+}

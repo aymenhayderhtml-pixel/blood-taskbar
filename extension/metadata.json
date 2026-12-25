@@ -1,0 +1,6 @@
+{
+    "uuid": "blood-taskbar@local",
+    "name": "Blood Taskbar",
+    "description": "Runs the Blood taskbar, docks its window and passes window events to it.",
+    "shell-version": ["50"]
+}

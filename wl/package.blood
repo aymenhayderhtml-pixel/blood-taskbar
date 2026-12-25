@@ -1,0 +1,4 @@
+Package {
+    name: "wl"
+    ffi: .Some { value: Ffi { symbols: ["socket", "connect", "fcntl", "poll", "recv", "send", "sendmsg", "write", "pwrite", "close", "memfd_create", "ftruncate", "calloc", "free", "memcpy"] } }
+}

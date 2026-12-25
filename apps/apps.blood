@@ -1,0 +1,339 @@
+/// Finds `.desktop` files and their icons and decodes the icons to pixels.
+/// Everything read from disk is untrusted: sizes are capped and any failure ends in a letter tile.
+namespace apps
+
+priv const MAX_DESKTOP_BYTES: u64 = 1_048_576
+priv const MAX_ICON_BYTES: u64 = 8_388_608
+priv const MAX_ICON_PIXELS: u64 = 4_194_304
+priv const MAX_SIZE_PX: u32 = 1024
+priv const MAX_CACHED: u64 = 64
+
+/// Premultiplied `0xAARRGGBB` pixels, row-major, stride equal to `w`.
+/// Same shape as `draw.Image`; `apps` does not depend on `draw`.
+pub struct Image {
+    pub px: Vec<u32>
+    pub w: u32
+    pub h: u32
+}
+
+/// One size folder of an icon theme. `px` is 0 for the scalable folder.
+priv struct ThemeDir {
+    path: str
+    px: u32
+}
+
+priv struct App {
+    id: str
+    name: str
+    icon: str
+}
+
+priv struct Icon {
+    id: str
+    size: u32
+    image: Image
+    fallback: bool
+}
+
+pub struct Index {
+    priv data_dirs: Vec<str>
+    /// Yaru, hicolor, Adwaita, in search order. Listed on the first icon request.
+    priv themes: Vec<Vec<ThemeDir>>
+    priv apps: Vec<App>
+    priv icons: Vec<Icon>
+}
+
+/// Empty `data_dirs` means the XDG default. Reads no file.
+pub fn Index.load(home: str, data_dirs: str) -> Index needs { std.sys.Env } {
+    let dirs: Vec<str> = []
+    let data_home = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    add_dir(mut dirs, if data_home.starts_with("/") { data_home } else { "$home/.local/share" })
+    let listed = if data_dirs.is_empty() { "/usr/local/share:/usr/share" } else { data_dirs }
+    for dir in listed.split(":") { add_dir(mut dirs, dir) }
+    add_dir(mut dirs, "/var/lib/snapd/desktop")
+    add_dir(mut dirs, "/var/lib/flatpak/exports/share")
+    Index { data_dirs: move dirs, themes: [], apps: [], icons: [] }
+}
+
+/// The app's `Name`, or the id without `.desktop` when there is none.
+pub fn Index.name(mut ix: Index, desktop_id: str) -> str needs { std.sys.Fs } {
+    ix.app(desktop_id).name
+}
+
+/// A `size_px` square (clamped to 1..=1024): the app's icon, or a coloured tile without its letter.
+pub fn Index.icon(mut ix: Index, desktop_id: str, size_px: u32) -> Image needs { std.sys.Fs } {
+    let at = ix.cached(desktop_id, size_px)
+    ix.icons[at].image.clone()
+}
+
+/// Whether `icon` returns the coloured tile, so the caller paints the letter on it.
+pub fn Index.is_fallback(mut ix: Index, desktop_id: str, size_px: u32) -> bool needs { std.sys.Fs } {
+    let at = ix.cached(desktop_id, size_px)
+    ix.icons[at].fallback
+}
+
+/// Position of the cached icon, loading it first when needed.
+priv fn Index.cached(mut ix: Index, id: str, size_px: u32) -> u64 needs { std.sys.Fs } {
+    let size = std.num.clamp(size_px, 1, MAX_SIZE_PX)
+    for i in 0..ix.icons.len() {
+        if ix.icons[i].size == size && ix.icons[i].id == id { return i }
+    }
+    let icon = ix.app(id).icon
+    let found = ix.load_icon(icon, size)
+    let fallback = found.is_none()
+    let image = match move found {
+        .Some(img) => img,
+        .None => letter_tile(id, size),
+    }
+    if ix.icons.len() >= MAX_CACHED { let _ = try ix.icons.remove(0) }
+    ix.icons.push(Icon { id: id.clone(), size, image: move image, fallback })
+    ix.icons.len() - 1
+}
+
+priv fn Index.app(mut ix: Index, id: str) -> App needs { std.sys.Fs } {
+    for app in ix.apps {
+        if app.id == id { return app.clone() }
+    }
+    let app = App { id: id.clone(), name: "", icon: "" }
+    if !id.contains("/") && !id.contains("..") && id.ends_with(".desktop") {
+        for dir in ix.data_dirs {
+            if find_desktop("$dir/applications", id) is .Some(path) {
+                read_desktop(path, mut app)
+                break
+            }
+        }
+    }
+    if app.name.is_empty() { app.name = id.strip_suffix(".desktop") ?? id.clone() }
+    if ix.apps.len() >= MAX_CACHED { let _ = try ix.apps.remove(0) }
+    ix.apps.push(app.clone())
+    app
+}
+
+priv fn Index.load_icon(mut ix: Index, icon: str, size: u32) -> Option<Image> needs { std.sys.Fs } {
+    if icon.is_empty() { return .None }
+    if icon.starts_with("/") { return decode_icon(icon, size) }
+    if icon.contains("/") || icon.contains("..") { return .None }
+    if ix.themes.is_empty() {
+        for theme in ["Yaru", "hicolor", "Adwaita"] {
+            ix.themes.push(list_theme(ix.data_dirs, theme))
+        }
+    }
+    for theme in ix.themes {
+        if find_in_theme(theme, icon, size) is .Some(path) { return decode_icon(path, size) }
+    }
+    for dir in ix.data_dirs {
+        // Old entries name the file with its extension.
+        for suffix in [".png", ".svg", ""] {
+            let path = "$dir/pixmaps/$icon$suffix"
+            if exists(path) { return decode_icon(path, size) }
+        }
+    }
+    .None
+}
+
+priv fn add_dir(mut dirs: Vec<str>, dir: str) {
+    let clean = dir.trim_matches("/")
+    if dir.starts_with("/") && !clean.is_empty() {
+        let path = "/$clean"
+        if !dirs.contains(path) { dirs.push(path) }
+    }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// A dash in an id may stand for a subfolder: `kde-foo.desktop` can be `kde/foo.desktop`.
+priv fn find_desktop(dir: str, rest: str) -> Option<str> needs { std.sys.Fs } {
+    let path = "$dir/$rest"
+    if exists(path) { return .Some(path) }
+    for i in 1..rest.len() {
+        if rest.byte(i) == '-' {
+            let sub = "$dir/${rest[0..i]}"
+            if exists(sub) {
+                let found = find_desktop(sub, rest[i + 1..rest.len()])
+                if found.is_some() { return found }
+            }
+        }
+    }
+    .None
+}
+
+priv fn read_desktop(path: str, mut app: App) needs { std.sys.Fs } {
+    let .Some(bytes) = read_capped(path, MAX_DESKTOP_BYTES) else { return }
+    let text = bytes.to_str() ?? ""
+    parse_desktop(text, mut app)
+}
+
+priv fn parse_desktop(text: str, mut app: App) {
+    let inside = false
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        let raw: view str = text[at..end]
+        let line = raw.trim_view()
+        at = end + 1
+        if line.starts_with("[") {
+            if inside { return }
+            inside = line == "[Desktop Entry]"
+        } else if inside && !line.starts_with("#") {
+            let eq = line.find("=") ?? 0
+            let key: view str = line[0..eq]
+            let value: view str = if eq == 0 { "" } else { line[eq + 1..line.len()] }
+            match key.trim() {
+                "Name" => { app.name = value.trim() }
+                "Icon" => { app.icon = value.trim() }
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn read_capped(path: str, cap: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    try {
+        // Non-blocking, so a FIFO planted at `path` cannot hang the bar.
+        let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+        let bytes = std.bytes.Bytes.new()
+        let got = std.sys.Fs.read_at(fd, 0, cap + 1, mut bytes) ?? 0
+        std.sys.Fs.close(move fd)?
+        if got == 0 || got > cap { .None } else { .Some(move bytes) }
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+/// The theme's size folders in every data dir.
+priv fn list_theme(data_dirs: Vec<str>, theme: str) -> Vec<ThemeDir> needs { std.sys.Fs } {
+    let out: Vec<ThemeDir> = []
+    for dir in data_dirs {
+        let root = "$dir/icons/$theme"
+        for entry in std.sys.Fs.list(root) ?? [] {
+            if entry.name == "scalable" {
+                out.push(ThemeDir { path: "$root/scalable", px: 0 })
+            } else if folder_px(entry.name) is .Some(px) {
+                out.push(ThemeDir { path: "$root/${entry.name}", px })
+            }
+        }
+    }
+    out
+}
+
+/// Pixels of a folder named `48x48`, `48x48@2x` or `48x48@2`.
+priv fn folder_px(name: str) -> Option<u32> {
+    let x = name.find("x") ?? 0
+    if x == 0 { return .None }
+    let at = name.find("@") ?? name.len()
+    let size = std.num.parse_u64(name[0..x]) ?? 0
+    let scale: u64 = 1
+    if at < name.len() {
+        let tail: str = name[at + 1..name.len()]
+        scale = std.num.parse_u64(tail.strip_suffix("x") ?? tail) ?? 0
+    }
+    if size == 0 || size > 4096 || scale == 0 || scale > 8 { return .None }
+    .Some((size * scale).to_u32())
+}
+
+/// Best file for `size`: the smallest raster that covers it, then SVG, then the largest raster.
+priv fn find_in_theme(dirs: Vec<ThemeDir>, icon: str, size: u32) -> Option<str> needs { std.sys.Fs } {
+    for context in ["apps", "categories", "places", "devices", "mimetypes", "actions", "status", "legacy"] {
+        let best: Option<str> = .None
+        let best_rank: u32 = std.u32.MAX
+        for dir in dirs {
+            let rank = if dir.px >= size { dir.px - size } else if dir.px == 0 { 100_000 } else { 200_000 - dir.px }
+            if rank < best_rank {
+                let suffix = if dir.px == 0 { "svg" } else { "png" }
+                let path = "${dir.path}/$context/$icon.$suffix"
+                if exists(path) {
+                    best = .Some(path)
+                    best_rank = rank
+                }
+            }
+        }
+        if best.is_some() { return best }
+    }
+    .None
+}
+
+priv fn decode_icon(path: str, size: u32) -> Option<Image> needs { std.sys.Fs } {
+    let .Some(bytes) = read_capped(path, MAX_ICON_BYTES) else { return .None }
+    decode(bytes.view_of(), size)
+}
+
+priv fn decode(bytes: [u8], size: u32) -> Option<Image> {
+    try {
+        let source = if bytes.len() > 0 && bytes[0] == 0x89 {
+            image.png_decode(bytes, image.Caps { max_pixels: MAX_ICON_PIXELS }, .Libpng)?
+        } else {
+            let side = size.to_u64()
+            // Fixing one side keeps the aspect of an SVG that has no viewBox.
+            let tall = svg.probe_svg_viewport(bytes, side, 0)?.height > side
+            let surface = if tall { svg.render(bytes, 0, side)? } else { svg.render(bytes, side, 0)? }
+            image.Image { w: surface.width.to_u32(), h: surface.height.to_u32(), pixels: move surface.pixels }
+        }
+        fit(source, size)?
+    } catch {
+        _ => .None,
+    }
+}
+
+/// Scales into the middle of a `size` square. A fully transparent result counts as no icon,
+/// because that is what `svg` returns for a file that is not SVG.
+priv fn fit(source: image.Image, size: u32) -> Option<Image> fails { image.Error } {
+    let long = std.num.max(source.w, source.h).to_u64()
+    if long == 0 { return .None }
+    let w = std.num.max(source.w.to_u64() * size.to_u64() / long, 1).to_u32()
+    let h = std.num.max(source.h.to_u64() * size.to_u64() / long, 1).to_u32()
+    // `.Box` averages the covered area; enlarging with it would repeat pixels.
+    let scaled = image.resample(source, w, h, if long >= size.to_u64() { .Box } else { .Bilinear })?
+    let px = Vec.filled<u32>(size.to_u64() * size.to_u64(), 0)
+    let left = (size - w) / 2
+    let top = (size - h) / 2
+    let visible = false
+    for y in 0..h {
+        for x in 0..w {
+            let from = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+            let a = scaled.pixels[from + 3].to_u32()
+            let r = premultiply(scaled.pixels[from], a)
+            let g = premultiply(scaled.pixels[from + 1], a)
+            let b = premultiply(scaled.pixels[from + 2], a)
+            px[(y + top).to_u64() * size.to_u64() + (x + left).to_u64()] = pack(a, r, g, b)
+            if a != 0 { visible = true }
+        }
+    }
+    if visible { .Some(Image { px: move px, w: size, h: size }) } else { .None }
+}
+
+priv fn premultiply(c: u8, a: u32) -> u32 { (c.to_u32() * a + 127) / 255 }
+
+priv fn pack(a: u32, r: u32, g: u32, b: u32) -> u32 { a << 24 | r << 16 | g << 8 | b }
+
+/// All dark enough for a white letter.
+priv const TILE_COLORS: [u32; 8] = [0xc0392b, 0xb9540f, 0x7a6a00, 0x2e7d32, 0x00796b, 0x1565c0, 0x6a3fb5, 0xad1457]
+
+/// Rounded, antialiased tile whose colour depends only on `id`.
+priv fn letter_tile(id: str, size: u32) -> Image {
+    let hash: u64 = 0
+    for i in 0..id.len() { hash = (hash * 31 + id.byte(i).to_u64()) % 1_000_003 }
+    let rgb = TILE_COLORS[hash % 8]
+    let side = size.to_f64()
+    let radius = side * 0.22
+    let px = Vec.with_capacity<u32>(size.to_u64() * size.to_u64())
+    for y in 0..size {
+        for x in 0..size {
+            let dx = corner_distance(x.to_f64() + 0.5, side, radius)
+            let dy = corner_distance(y.to_f64() + 0.5, side, radius)
+            let cover = std.num.clamp(radius + 0.5 - std.f64.sqrt(dx * dx + dy * dy), 0.0, 1.0)
+            let a = (cover * 255.0 + 0.5).to_u32()
+            let r = premultiply((rgb >> 16 & 255).to_u8(), a)
+            let g = premultiply((rgb >> 8 & 255).to_u8(), a)
+            let b = premultiply((rgb & 255).to_u8(), a)
+            px.push(pack(a, r, g, b))
+        }
+    }
+    Image { px: move px, w: size, h: size }
+}
+
+/// How far `at` lies beyond the straight part of a side, 0 between the corners.
+priv fn corner_distance(at: f64, side: f64, radius: f64) -> f64 {
+    if at < radius { radius - at } else if at > side - radius { at - (side - radius) } else { 0.0 }
+}

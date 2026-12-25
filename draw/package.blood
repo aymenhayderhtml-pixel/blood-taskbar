@@ -1,0 +1,9 @@
+Package {
+    name: "draw"
+    deps: [
+        Dep {
+            name: "font_raster"
+            source: .Git { url: "https://github.com/adonm/blood-font-raster.git", rev: "9f78a7db8f50108a78f4fb5a64e647ddb3996192" }
+        }
+    ]
+}

@@ -1,0 +1,143 @@
+namespace bar
+
+priv const SETTINGS_W: u32 = 380
+priv const SETTINGS_H: u32 = 170
+
+/// What a place in the settings window does when clicked.
+@derive(Copy, Eq)
+priv enum Spot {
+    Nothing
+    Drag
+    Always
+    Close
+}
+
+priv fn spot_at(x: f64, y: f64, w: f64) -> Spot {
+    if x < 0.0 || y < 0.0 { return .Nothing }
+    if y < 52.0 { return if x >= w - 48.0 { .Close } else { .Drag } }
+    if y >= 68.0 && y < 152.0 { return .Always }
+    .Nothing
+}
+
+/// The bar stays on screen while this file exists. The extension watches it.
+priv fn always_file() -> str needs { std.sys.Env } {
+    let dir = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if dir.is_empty() {
+        let home = std.sys.Env.var("HOME") ?? ""
+        dir = "$home/.config"
+    }
+    "$dir/blood-taskbar/always-show"
+}
+
+priv fn always_shown(file: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(file)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn Look.write_at(mut l: Look, s: str, x: i32, w: i32, baseline: i32, color: u32) needs { std.sys.Fs } {
+    let k = l.scale120
+    l.text.paint(mut l.canvas, s, px(k, x), px(k, baseline), px(k, w), color)
+}
+
+priv fn Look.paint_settings(mut l: Look, dark: bool, always: bool, hover: Spot, w: i32, h: i32)
+    needs { std.sys.Fs }
+{
+    let c = if dark { DARK } else { LIGHT }
+    // outside the round corners the window is see-through
+    l.canvas.clear(0)
+    l.box(0, 0, w, h, 14, c.dim)
+    l.box(1, 1, w - 2, h - 2, 13, c.bg)
+
+    let i = l.icon("blood-taskbar.desktop")
+    let k = l.scale120
+    l.canvas.blit(l.icons[i].img, px(k, 14), px(k, 11))
+    l.write_at("Blood Taskbar", 56, w - 110, 32, c.fg)
+    if hover == Spot.Close { l.box(w - 42, 11, 30, 30, 15, c.active) }
+    l.write_centered("\u{D7}", w - 42, 30, 31, c.fg)
+
+    l.box(12, 68, w - 24, 84, 10, if hover == Spot.Always { c.active } else { c.hover })
+    l.write_at("Always show the taskbar", 28, w - 120, 104, c.fg)
+    l.write_at(if always { "It stays on the left" } else { "It hides when the mouse leaves" }, 28, w - 120, 128, c.dim)
+    l.box(w - 76, 98, 44, 24, 12, if always { c.accent } else { c.dim })
+    l.box(if always { w - 53 } else { w - 73 }, 101, 18, 18, 9, 0xFFFFFFFF)
+}
+
+/// The window of the app "Blood Taskbar".
+priv fn run_settings(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, wl.Sys, Io } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let dirs = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
+    let file = always_file()
+    let win = try { wl.Window.open("Blood Taskbar settings", "blood-taskbar", SETTINGS_W, SETTINGS_H)? } catch {
+        wl.OpenError { why } => {
+            std.sys.Stdio.eprintln("taskbar: $why")
+            return 1
+        }
+    }
+    let w: u32 = SETTINGS_W
+    let h: u32 = SETTINGS_H
+    let look = Look.new(w, h, 120, apps.Index.load(home, dirs))
+    let always = always_shown(file)
+    let hover = Spot.Nothing
+    let pressed = Spot.Nothing
+    let dirty = false
+    let events: Vec<wl.Event> = []
+    let open = true
+    while open {
+        if dirty {
+            look.paint_settings(dark, always, hover, w.to_i32(), h.to_i32())
+            win.present(look.canvas.px.view_of(), look.canvas.w, look.canvas.h)
+            dirty = false
+        }
+        let fds: [Pfd; 1] = [Pfd { fd: win.raw_fd(), events: 1, revents: 0 }]
+        let _ = Io.poll(mut fds, 1, -1)
+        events.clear()
+        win.pump(mut events)
+        for e in events {
+            match e {
+                .Configure { w: nw, h: nh, scale120 } => {
+                    w = nw
+                    h = nh
+                    look = Look.new(w, h, scale120, apps.Index.load(home, dirs))
+                    dirty = true
+                }
+                .Motion { x, y } => {
+                    let now = spot_at(x, y, w.to_f64())
+                    if now != hover { dirty = true }
+                    hover = now
+                }
+                .Leave => {
+                    hover = .Nothing
+                    pressed = .Nothing
+                    dirty = true
+                }
+                .Button { button, pressed: down } => {
+                    if button != 272 { continue }
+                    if down {
+                        pressed = hover
+                        if hover == Spot.Drag { win.drag() }
+                        continue
+                    }
+                    if hover == pressed && hover == Spot.Close {
+                        std.sys.Stdio.eprintln("taskbar: window closed with its cross")
+                        open = false
+                    }
+                    if hover == pressed && hover == Spot.Always {
+                        try {
+                            if always { std.sys.Fs.remove(file)? } else { std.sys.Fs.write(file, [])? }
+                        } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("taskbar: cannot change $file") }
+                        always = always_shown(file)
+                        dirty = true
+                    }
+                    pressed = .Nothing
+                }
+                .Scroll { .. } => {}
+                .Frame => dirty = true
+                .Close => {
+                    std.sys.Stdio.eprintln("taskbar: window closed by the desktop")
+                    open = false
+                }
+            }
+        }
+    }
+    win.close()
+    0
+}

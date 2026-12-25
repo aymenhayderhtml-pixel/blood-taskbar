@@ -1,0 +1,10 @@
+Package {
+    name: "bar"
+    entry: "bar.main"
+    ffi: .Some { value: Ffi { symbols: ["poll", "read", "write"] } }
+    deps: [
+        Dep { name: "wl", allow_ffi: true }
+        Dep { name: "draw" }
+        Dep { name: "apps" }
+    ]
+}

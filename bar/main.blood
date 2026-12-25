@@ -1,0 +1,127 @@
+namespace bar
+
+@derive(Copy) @repr(C)
+pub struct Pfd { fd: i32, events: i16, revents: i16 }
+
+pub extern service Io {
+    fn poll(@ptr mut fds: [Pfd], n: u64, ms: i32) -> i32 = "poll";
+    fn read(fd: i32, mut buf: [u8]) -> i64 = "read";
+    fn write(fd: i32, buf: [u8]) -> i64 = "write";
+}
+
+priv const WIDTH: u32 = 56
+priv const HEIGHT: u32 = 688
+
+priv fn send(cmd: str) needs { Io } {
+    if !cmd.is_empty() { let _ = Io.write(1, std.bytes.of_str(cmd)) }
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, wl.Sys, Io } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let dirs = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
+    let win = try { wl.Window.open("Blood taskbar", "blood-taskbar", WIDTH, HEIGHT)? } catch {
+        wl.OpenError { why } => {
+            std.sys.Stdio.eprintln("taskbar: $why")
+            return 1
+        }
+    }
+    let w: u32 = WIDTH
+    let h: u32 = HEIGHT
+    let look = Look.new(w, h, 120, apps.Index.load(home, dirs))
+    let m = Model.new()
+    let items = layout(m, h.to_i32())
+    let hover: i32 = -1
+    let pressed: i32 = -1
+    let pointer: f64 = -1.0
+    let dirty = false
+    let ready = false
+    let events: Vec<wl.Event> = []
+    let input: [u8; 4096] = [0; 4096]
+    let code: u8 = 0
+
+    while true {
+        if dirty && ready {
+            items = layout(m, h.to_i32())
+            hover = hit(items, pointer)
+            look.paint(m, items, hover, w.to_i32())
+            win.present(look.canvas.px.view_of(), look.canvas.w, look.canvas.h)
+            dirty = false
+        }
+        let fds: [Pfd; 2] = [
+            Pfd { fd: win.raw_fd(), events: 1, revents: 0 }
+            Pfd { fd: 0, events: 1, revents: 0 }
+        ]
+        let n = Io.poll(mut fds, 2, -1)
+
+        if n > 0 && fds[1].revents != 0 {
+            let got = Io.read(0, mut input)
+            // the bridge closes the pipe when the extension stops
+            if got == 0 { break }
+            if got > 0 && m.feed(input[0..got.to_u64()]) {
+                dirty = true
+                pressed = -1
+                // a click later in this turn must not use an index into the old window list
+                items = layout(m, h.to_i32())
+                for tap in m.taps {
+                    pointer = tap.y
+                    let at = hit(items, tap.y)
+                    if at >= 0 { send(command(m, items[at.to_u64()].kind, tap.button)) }
+                }
+                m.taps.clear()
+            }
+        }
+        if n > 0 && fds[0].revents != 0 {
+            events.clear()
+            win.pump(mut events)
+            let closed = false
+            for e in events {
+                match e {
+                    .Configure { w: nw, h: nh, scale120 } => {
+                        if nw != w || nh != h || scale120 != look.scale120 {
+                            w = nw
+                            h = nh
+                            look = Look.new(w, h, scale120, apps.Index.load(home, dirs))
+                        }
+                        ready = true
+                        dirty = true
+                    }
+                    .Motion { y, .. } => {
+                        pointer = y
+                        if hit(items, y) != hover { dirty = true }
+                    }
+                    .Leave => {
+                        pointer = -1.0
+                        pressed = -1
+                        if hover != -1 { dirty = true }
+                        send("H\n")
+                    }
+                    .Button { button, pressed: down } => {
+                        let at = hit(items, pointer)
+                        if down { pressed = at } else {
+                            if at >= 0 && at == pressed {
+                                send(command(m, items[at.to_u64()].kind, button))
+                            }
+                            pressed = -1
+                        }
+                    }
+                    .Scroll { .. } => {}
+                    .Frame => dirty = true
+                    .Close => closed = true
+                }
+            }
+            if closed {
+                code = 1
+                break
+            }
+        }
+    }
+    win.close()
+    code
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, wl.Sys, Io } {
+        let args = std.os.args()
+        if args.len() > 0 && args[0] == "window" { run_settings(args.len() < 2 || args[1] != "light") } else { run() }
+    }
+}

@@ -1,0 +1,275 @@
+namespace draw
+
+const MAX_LINES: u64 = 128
+// shortcut: text past this many bytes is ignored, enough for about 5000 px, raise it for longer lines
+const MAX_BYTES: u64 = 1024
+const NO_LIMIT: i32 = -1
+const ELLIPSIS: str = "…"
+const PRIMARY: u8 = 0
+// Slots 1 to 7 of `font_raster` mean bold, italic and monospace.
+const FIRST_FALLBACK: u8 = 8
+
+const PRIMARY_FONTS: [str; 6] = [
+    "/usr/share/fonts/truetype/ubuntu/UbuntuSans[wdth,wght].ttf"
+    "/usr/share/fonts/truetype/ubuntu/Ubuntu[wdth,wght].ttf"
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf"
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    "/usr/share/fonts/TTF/DejaVuSans.ttf"
+]
+
+const NOTO_FOLDERS: [str; 3] = [
+    "/usr/share/fonts/truetype/noto/"
+    "/usr/share/fonts/noto/"
+    "/usr/share/fonts/google-noto/"
+]
+
+priv struct Script {
+    lo: u32
+    hi: u32
+    name: str
+}
+
+@derive(Copy)
+priv struct Placed {
+    gid: u16
+    slot: u8
+    cp: u32
+    x: i32
+    y: i32
+}
+
+priv struct Line {
+    text: str
+    max_w: i32
+    width: i32
+    glyphs: Vec<Placed>
+}
+
+/// Shapes and paints single lines at one size. Fonts, glyph bitmaps and laid-out lines are kept,
+/// each with a bound.
+pub struct Text {
+    priv size: f32
+    priv fonts: font_raster.FaceSet
+    priv glyphs: font_raster.GlyphCache
+    priv next_slot: u8
+    priv tried: Vec<str>
+    priv lines: Vec<Line>
+    priv next_line: u64
+}
+
+/// Without any usable font, ASCII is drawn with a built-in bitmap font.
+pub fn Text.load(size_px: f64) -> Text needs { std.sys.Fs } {
+    let size = if size_px >= 1.0 && size_px <= 200.0 { size_px.to_f32() } else { 16.0 }
+    let t = Text {
+        size
+        fonts: font_raster.FaceSet.new()
+        glyphs: font_raster.GlyphCache.new()
+        next_slot: FIRST_FALLBACK
+        tried: []
+        lines: []
+        next_line: 0
+    }
+    for path in PRIMARY_FONTS {
+        if add_font(mut t, path, PRIMARY) { break }
+    }
+    t
+}
+
+pub fn Text.width(mut t: Text, s: str) -> i32 needs { std.sys.Fs } {
+    let i = line_index(mut t, s, NO_LIMIT)
+    t.lines[i].width
+}
+
+/// Paints `s` from `x` on `baseline`, cut with an ellipsis when wider than `max_w`. `color` is
+/// premultiplied.
+pub fn Text.paint(mut t: Text, mut c: Canvas, s: str, x: i32, baseline: i32, max_w: i32, color: u32) needs { std.sys.Fs } {
+    if max_w <= 0 { return }
+    let i = line_index(mut t, s, NO_LIMIT)
+    if t.lines[i].width > max_w { i = line_index(mut t, s, max_w) }
+    for g in t.lines[i].glyphs {
+        let key = font_raster.GlyphCache.raster_key(g.slot, g.gid, g.cp, t.size)
+        if t.glyphs.get_raster_view(key).is_none() {
+            let _ = t.glyphs.rasterize(t.fonts, g.slot, g.gid, g.cp, t.size)
+        }
+        if t.glyphs.get_raster_view(key) is .Some(b) {
+            let gx = x.to_i64() + g.x.to_i64() + b.bearing_x.to_i64()
+            let gy = baseline.to_i64() - g.y.to_i64() - b.bearing_y.to_i64()
+            blit_mask(mut c, b.alpha, b.width, b.height, gx, gy, color)
+        }
+    }
+}
+
+priv fn add_font(mut t: Text, path: str, slot: u8) -> bool needs { std.sys.Fs } {
+    if t.tried.contains(path) { return false }
+    t.tried.push(path.clone())
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return false }
+    let .Ok(font) = try font_raster.Font.parse_owned(move bytes, 0u32) else { return false }
+    t.fonts.set_face_owned(slot, move font)
+    true
+}
+
+priv fn line_index(mut t: Text, s: str, max_w: i32) -> u64 needs { std.sys.Fs } {
+    for i in 0..t.lines.len() {
+        if t.lines[i].max_w == max_w && t.lines[i].text == s { return i }
+    }
+    let text = cleaned(s)
+    let line = if max_w == NO_LIMIT { lay_out(mut t, text) } else { lay_out_cut(mut t, text, max_w) }
+    line.text = s.clone()
+    line.max_w = max_w
+    if t.lines.len() < MAX_LINES {
+        t.lines.push(move line)
+        return t.lines.len() - 1
+    }
+    let at = t.next_line
+    t.next_line = (at + 1) % MAX_LINES
+    t.lines[at] = move line
+    at
+}
+
+/// Turns control characters into spaces and drops invisible formatting characters, which would
+/// otherwise show as boxes.
+priv fn cleaned(s: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if at + d.len > MAX_BYTES { break }
+        let c = d.c
+        if c < 0x20 || c == 0x7F {
+            out.push(" ")
+        } else if c >= 0x200B && c <= 0x200F && c != 0x200C && c != 0x200D || c >= 0x202A && c <= 0x202E
+            || c >= 0x2060 && c <= 0x2069 || c == 0xFEFF || c >= 0xFE00 && c <= 0xFE0F {
+        } else {
+            out.push(s[at..at + d.len])
+        }
+        at += d.len
+    }
+    out
+}
+
+/// Lays out one line, loading fallback fonts until every character has a glyph or none is left.
+priv fn lay_out(mut t: Text, text: str) -> Line needs { std.sys.Fs } {
+    loop {
+        let glyphs: Vec<Placed> = []
+        let missing: Vec<u32> = []
+        let pen: f32 = 0.0
+        for chunk in visual_chunks(text) {
+            let piece = text[chunk.from..chunk.to].clone()
+            if chunk.level == 1 && !piece.is_empty() {
+                let twin = mirrored(std.text.decode_char(piece, 0).c)
+                if twin != 0 {
+                    piece = ""
+                    std.text.push_char(mut piece, twin)
+                }
+            }
+            for g in t.fonts.shape(PRIMARY, piece, t.size) {
+                if g.gid == 0 {
+                    // Zero-width joiners only steer shaping.
+                    if g.codepoint == 0x200C || g.codepoint == 0x200D { continue }
+                    missing.push(g.codepoint)
+                }
+                glyphs.push(Placed {
+                    gid: g.gid
+                    slot: g.face_slot
+                    cp: g.codepoint
+                    x: std.f32.round(pen + g.x_offset).to_i32()
+                    y: std.f32.round(g.y_offset).to_i32()
+                })
+                pen += g.x_advance
+            }
+        }
+        let loaded = for cp in missing {
+            if load_fallback(mut t, cp) { break true }
+        } else {
+            false
+        }
+        if !loaded {
+            return Line { text: "", max_w: NO_LIMIT, width: std.f32.ceil(pen).to_i32(), glyphs }
+        }
+    }
+}
+
+priv fn lay_out_cut(mut t: Text, text: str, max_w: i32) -> Line needs { std.sys.Fs } {
+    // Longest prefix that fits, by bisection over byte offsets.
+    let best = lay_out(mut t, ELLIPSIS)
+    if best.width > max_w {
+        best.glyphs.clear()
+        return best
+    }
+    let lo: u64 = 0
+    let hi = text.len()
+    while hi - lo > 1 {
+        let mid = std.text.floor_char_boundary(text, (lo + hi) / 2)
+        if mid <= lo {
+            mid = lo + std.text.decode_char(text, lo).len
+            if mid >= hi { break }
+        }
+        let head = text[0..mid].trim()
+        let line = lay_out(mut t, "${head}${ELLIPSIS}")
+        if line.width <= max_w {
+            lo = mid
+            best = move line
+        } else {
+            hi = mid
+        }
+    }
+    best
+}
+
+priv fn load_fallback(mut t: Text, cp: u32) -> bool needs { std.sys.Fs } {
+    if t.next_slot == 255 { return false }
+    let names: Vec<str> = []
+    for s in SCRIPTS {
+        if cp >= s.lo && cp <= s.hi { names.push("NotoSans${s.name}-Regular.ttf") }
+    }
+    let cjk = cp >= 0x2E80 && cp <= 0xD7FF || cp >= 0xF900 && cp <= 0xFAFF || cp >= 0xFF00 && cp <= 0xFFEF
+        || cp >= 0x20000 && cp <= 0x3FFFF
+    if cjk {
+        // The Noto CJK collection has CFF outlines, which `font_raster` cannot draw.
+        return add_fallback(mut t, "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
+    }
+    if names.is_empty() { names.push("NotoSans-Regular.ttf") }
+    for name in names {
+        for folder in NOTO_FOLDERS {
+            if add_fallback(mut t, "${folder}${name}") { return true }
+        }
+    }
+    add_fallback(mut t, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+}
+
+priv fn add_fallback(mut t: Text, path: str) -> bool needs { std.sys.Fs } {
+    let slot = t.next_slot
+    if !add_font(mut t, path, slot) { return false }
+    t.next_slot = slot + 1
+    true
+}
+
+const SCRIPTS: [Script; 26] = [
+    Script { lo: 0x530, hi: 0x58F, name: "Armenian" }
+    Script { lo: 0x590, hi: 0x5FF, name: "Hebrew" }
+    Script { lo: 0xFB1D, hi: 0xFB4F, name: "Hebrew" }
+    Script { lo: 0x600, hi: 0x6FF, name: "Arabic" }
+    Script { lo: 0x750, hi: 0x77F, name: "Arabic" }
+    Script { lo: 0x870, hi: 0x8FF, name: "Arabic" }
+    Script { lo: 0xFB50, hi: 0xFEFC, name: "Arabic" }
+    Script { lo: 0x900, hi: 0x97F, name: "Devanagari" }
+    Script { lo: 0x980, hi: 0x9FF, name: "Bengali" }
+    Script { lo: 0xA00, hi: 0xA7F, name: "Gurmukhi" }
+    Script { lo: 0xA80, hi: 0xAFF, name: "Gujarati" }
+    Script { lo: 0xB00, hi: 0xB7F, name: "Oriya" }
+    Script { lo: 0xB80, hi: 0xBFF, name: "Tamil" }
+    Script { lo: 0xC00, hi: 0xC7F, name: "Telugu" }
+    Script { lo: 0xC80, hi: 0xCFF, name: "Kannada" }
+    Script { lo: 0xD00, hi: 0xD7F, name: "Malayalam" }
+    Script { lo: 0xD80, hi: 0xDFF, name: "Sinhala" }
+    Script { lo: 0xE00, hi: 0xE7F, name: "Thai" }
+    Script { lo: 0xE80, hi: 0xEFF, name: "Lao" }
+    Script { lo: 0x1000, hi: 0x109F, name: "Myanmar" }
+    Script { lo: 0x10A0, hi: 0x10FF, name: "Georgian" }
+    Script { lo: 0x1200, hi: 0x139F, name: "Ethiopic" }
+    Script { lo: 0x1780, hi: 0x17FF, name: "Khmer" }
+    Script { lo: 0x2100, hi: 0x2BFF, name: "Math" }
+    Script { lo: 0x2100, hi: 0x2BFF, name: "Symbols2" }
+    Script { lo: 0x1F000, hi: 0x1FAFF, name: "Symbols2" }
+]

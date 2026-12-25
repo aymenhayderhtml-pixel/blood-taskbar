@@ -1,0 +1,146 @@
+namespace draw
+
+/// One stretch of text that is shaped on its own. Odd levels read right to left.
+@derive(Copy)
+priv struct Chunk {
+    from: u64
+    to: u64
+    level: u8
+}
+
+@derive(Copy, Eq)
+priv enum Dir {
+    Left
+    Right
+    Number
+    Neutral
+}
+
+priv fn direction(cp: u32) -> Dir {
+    if cp >= 0x30 && cp <= 0x39 || cp >= 0x660 && cp <= 0x669 || cp >= 0x6F0 && cp <= 0x6F9 { return .Number }
+    if cp >= 0x590 && cp <= 0x8FF || cp >= 0xFB1D && cp <= 0xFDFF || cp >= 0xFE70 && cp <= 0xFEFC { return .Right }
+    if cp >= 0x10800 && cp <= 0x10FFF || cp >= 0x1E800 && cp <= 0x1EFFF { return .Right }
+    if cp < 0x80 {
+        let low = cp | 0x20
+        return if low >= 0x61 && low <= 0x7A { .Left } else { .Neutral }
+    }
+    if cp < 0xC0 && cp != 0xAA && cp != 0xB5 && cp != 0xBA || cp == 0xD7 || cp == 0xF7 { return .Neutral }
+    if cp >= 0x2000 && cp <= 0x2BFF || cp >= 0x3000 && cp <= 0x3004 || cp >= 0x3008 && cp <= 0x3020 { return .Neutral }
+    if cp >= 0x1F000 && cp <= 0x1FAFF { return .Neutral }
+    .Left
+}
+
+priv fn is_mark(cp: u32) -> bool {
+    cp >= 0x300 && cp <= 0x36F || cp == 0x200D || cp >= 0xFE00 && cp <= 0xFE0F
+}
+
+/// Splits one line into chunks in the order they are painted, left to right.
+// shortcut: implicit levels only, embedding and isolate controls are dropped, upgrade if a title needs them
+priv fn visual_chunks(s: str) -> Vec<Chunk> {
+    let ats: Vec<u64> = []
+    let dirs: Vec<Dir> = []
+    let any_right = false
+    let base: Option<u8> = .None
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let dir = if is_mark(d.c) && !dirs.is_empty() { dirs[dirs.len() - 1] } else { direction(d.c) }
+        if dir == Dir.Right {
+            any_right = true
+            if base.is_none() { base = .Some(1u8) }
+        }
+        if dir == Dir.Left && base.is_none() { base = .Some(0u8) }
+        ats.push(at)
+        dirs.push(dir)
+        at += d.len
+    }
+    if !any_right { return [Chunk { from: 0, to: s.len(), level: 0u8 }] }
+    ats.push(s.len())
+    let n = dirs.len()
+    let base_level = base.unwrap_or(0u8)
+
+    // "14:35" and "1,234" are one number.
+    for i in 1..n {
+        if i + 1 < n && dirs[i] == Dir.Neutral && dirs[i - 1] == Dir.Number && dirs[i + 1] == Dir.Number {
+            let c = s.byte(ats[i])
+            if c == ':' || c == '.' || c == ',' || c == '/' || c == '-' || c == '+' { dirs[i] = .Number }
+        }
+    }
+
+    let levels: Vec<u8> = Vec.filled(n, base_level)
+    // The direction of the last letter (a line starts in its base direction).
+    let strong = base_level
+    let i: u64 = 0
+    while i < n {
+        let here = dirs[i]
+        if here != Dir.Neutral {
+            if here == Dir.Left { strong = 0u8 }
+            if here == Dir.Right { strong = 1u8 }
+            levels[i] = if here == Dir.Right { 1u8 } else if strong == 0u8 { base_level * 2u8 } else { 2u8 }
+            i += 1
+            continue
+        }
+        let end = i
+        while end < n && dirs[end] == Dir.Neutral { end += 1 }
+        let after = if end == n { base_level } else if dirs[end] == Dir.Left { 0u8 } else if dirs[end] == Dir.Right { 1u8 } else { strong }
+        let level = if after != strong { base_level } else if strong == 1u8 { 1u8 } else { base_level * 2u8 }
+        for k in i..end { levels[k] = level }
+        i = end
+    }
+
+    // Inside right-to-left text a font change would leave pieces in reading order, and spaces and
+    // punctuation often come from another font, so each of those is its own chunk.
+    let out: Vec<Chunk> = []
+    let start: u64 = 0
+    for k in 1..=n {
+        let split = k == n || levels[k] != levels[start] || levels[k] == 1u8
+            && (dirs[k] == Dir.Neutral || dirs[k - 1] == Dir.Neutral)
+        if split {
+            out.push(Chunk { from: ats[start], to: ats[k], level: levels[start] })
+            start = k
+        }
+    }
+    reverse_from(mut out, 2u8)
+    reverse_from(mut out, 1u8)
+    out
+}
+
+/// Reverses every stretch of neighbours whose level is at least `level`.
+priv fn reverse_from(mut chunks: Vec<Chunk>, level: u8) {
+    let i: u64 = 0
+    while i < chunks.len() {
+        if chunks[i].level < level {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < chunks.len() && chunks[end].level >= level { end += 1 }
+        let a = i
+        let b = end - 1
+        while a < b {
+            let t = chunks[a]
+            chunks[a] = chunks[b]
+            chunks[b] = t
+            a += 1
+            b -= 1
+        }
+        i = end
+    }
+}
+
+/// The character painted in place of a bracket in right-to-left text, or 0.
+priv fn mirrored(cp: std.text.Char) -> std.text.Char {
+    match cp {
+        0x28 => 0x29
+        0x29 => 0x28
+        0x3C => 0x3E
+        0x3E => 0x3C
+        0x5B => 0x5D
+        0x5D => 0x5B
+        0x7B => 0x7D
+        0x7D => 0x7B
+        0xAB => 0xBB
+        0xBB => 0xAB
+        _ => 0
+    }
+}

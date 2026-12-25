@@ -1,0 +1,7 @@
+Package {
+    name: "apps"
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+    ]
+}

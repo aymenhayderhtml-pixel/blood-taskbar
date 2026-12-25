@@ -1,0 +1,60 @@
+namespace wl
+
+/// A message whose size or contents do not fit the protocol.
+@derive(Copy)
+pub struct Malformed {}
+
+/// No event the bar receives comes close; libwayland itself caps messages at 4096 by default.
+priv const MAX_MESSAGE: u64 = 8192
+
+@derive(Copy)
+priv struct Header { id: u32, op: u32, size: u64 }
+
+priv fn u32_at(b: [u8], at: u64) -> u32 fails { Malformed } {
+    if at + 4 > b.len() { fail Malformed {} }
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+/// The n-th 32-bit argument of a message body.
+priv fn arg(body: [u8], n: u64) -> u32 fails { Malformed } { u32_at(body, n * 4)? }
+
+/// The string argument that starts at the n-th word, without its NUL.
+priv fn text_arg(body: [u8], n: u64) -> str fails { Malformed } {
+    let len = arg(body, n)?.to_u64()
+    let from = n * 4 + 4
+    if len == 0 || from + len > body.len() { fail Malformed {} }
+    std.text.from_utf8_lossy(body[from..from + len - 1])
+}
+
+/// Words taken by a string argument, its length word included.
+priv fn text_words(body: [u8], n: u64) -> u64 fails { Malformed } {
+    1 + (arg(body, n)?.to_u64() + 3) / 4
+}
+
+/// The header of the first message in `b`, or none when the message is not complete yet.
+priv fn next_message(b: [u8]) -> Option<Header> fails { Malformed } {
+    if b.len() < 8 { return .None }
+    let word = u32_at(b, 4)?
+    let size = (word >> 16).to_u64()
+    if size < 8 || size % 4 != 0 || size > MAX_MESSAGE { fail Malformed {} }
+    if b.len() < size { return .None }
+    .Some(Header { id: u32_at(b, 0)?, op: word & 0xffff, size })
+}
+
+priv fn put_header(mut out: std.bytes.Bytes, id: u32, op: u32, body: u64) {
+    out.push_u32_le(id)
+    out.push_u32_le(((body + 8).to_u32() << 16) | op)
+}
+
+priv fn put(mut out: std.bytes.Bytes, id: u32, op: u32, args: [u32]) {
+    put_header(mut out, id, op, args.len() * 4)
+    for a in args { out.push_u32_le(a) }
+}
+
+priv fn padded(s: str) -> u64 { (s.len() + 4) / 4 * 4 }
+
+priv fn put_text(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le((s.len() + 1).to_u32())
+    out.push_str(s)
+    for _ in s.len()..padded(s) { out.push_byte(0) }
+}

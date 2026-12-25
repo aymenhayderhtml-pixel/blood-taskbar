@@ -1,0 +1,82 @@
+namespace bar
+
+priv fn sample() -> Model {
+    let m = Model.new()
+    let _ = m.apply("F\ta.desktop;b.desktop")
+    let _ = m.apply("W\t10\t1\t0\t0\tb.desktop\tBee")
+    let _ = m.apply("W\t11\t0\t0\t0\tc.desktop\tSea")
+    m
+}
+
+test "a line split across reads is applied once complete" {
+    let m = Model.new()
+    assert !m.feed(std.bytes.of_str("W\t7\t1\t0\t0\tx.desk"))
+    assert m.wins.len() == 0
+    assert m.feed(std.bytes.of_str("top\tHi\nR\t9\n"))
+    assert m.wins.len() == 1
+    assert m.wins[0].app == "x.desktop"
+}
+
+test "updates replace, removals remove, junk is ignored" {
+    let m = sample()
+    assert m.apply("W\t10\t0\t1\t0\tb.desktop\tNew")
+    assert m.wins.len() == 2
+    assert m.wins[0].title == "New" && m.wins[0].minimized
+    assert m.apply("R\t10")
+    assert !m.apply("R\t10")
+    assert !m.apply("W\tshort")
+    assert !m.apply("")
+    assert m.wins.len() == 1
+}
+
+test "a running pinned app takes its pin's place" {
+    let m = sample()
+    let items = layout(m, 688)
+    assert items.len() == 4
+    assert items[0].kind is .Pin { .. }
+    assert command(m, items[1].kind, 272) == "A\t10\n"
+    assert command(m, items[2].kind, 274) == "C\t11\n"
+    assert command(m, items[0].kind, 272) == "L\ta.desktop\n"
+    assert command(m, items[0].kind, 273) == ""
+    assert hit(items, 5.0) == 0
+    assert hit(items, 400.0) == -1
+    assert hit(items, 687.0) == 3
+    assert command(m, items[3].kind, 272) == "G\n"
+}
+
+test "many windows never overlap the status area" {
+    let m = Model.new()
+    for i in 0..60 {
+        let _ = m.apply("W\t$i\t0\t0\t0\tq.desktop\tWindow")
+    }
+    let items = layout(m, 688)
+    for i in 1..items.len() {
+        assert items[i].y >= items[i - 1].y + items[i - 1].h
+    }
+    assert layout(m, 100).len() == 2
+}
+
+test "the first letter keeps multi-byte characters whole" {
+    assert first_letter("Files") == "F"
+    assert first_letter("\u{645}\u{644}") == "\u{645}"
+    assert first_letter("x") == "x"
+    assert first_letter("") == ""
+}
+
+test "taps are queued, malformed ones ignored" {
+    let m = Model.new()
+    assert m.apply("T\t100\t272")
+    assert m.apply("T\t-1\t0")
+    assert !m.apply("T\tx\t272")
+    assert m.taps.len() == 2
+    assert m.taps[0].y == 100.0 && m.taps[0].button == 272
+    assert m.taps[1].y == -1.0
+}
+
+test "the settings window knows its close button, title bar and switch" {
+    assert spot_at(370.0, 20.0, 380.0) == Spot.Close
+    assert spot_at(100.0, 20.0, 380.0) == Spot.Drag
+    assert spot_at(100.0, 100.0, 380.0) == Spot.Always
+    assert spot_at(100.0, 160.0, 380.0) == Spot.Nothing
+    assert spot_at(-1.0, -1.0, 380.0) == Spot.Nothing
+}

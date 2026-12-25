@@ -1,0 +1,94 @@
+namespace draw
+
+test "drawing is clipped for any coordinates" {
+    let c = Canvas.new(8, 8)
+    let img = Image { px: Vec.filled(4u64, 0xFFFFFFFFu32), w: 2, h: 2 }
+    let far: [i32; 6] = [-2147483648, -2147483647, -9, 9, 2147483646, 2147483647]
+    for x in far {
+        for y in far {
+            c.blit(img, x, y)
+            c.fill_round(x, y, 1, 1, 2147483647, 0xFFFFFFFFu32)
+        }
+    }
+    c.fill_round(0, 0, -5, -2147483648, -1, 0xFFFFFFFFu32)
+    for p in c.px { assert p == 0 }
+    c.fill_round(-2147483648, -2147483648, 2147483647, 2147483647, 2147483647, 0xFFFFFFFFu32)
+    c.fill_round(-1000, -1000, 2147483647, 2147483647, 4, 0xFF102030u32)
+    for p in c.px { assert p == 0xFF102030u32 }
+    c.blit(img, -1, 7)
+    assert c.px[56] == 0xFFFFFFFFu32
+    assert c.px[57] == 0xFF102030u32
+    c.blit(Image { px: [], w: 3, h: 3 }, 0, 0)
+}
+
+test "source-over on premultiplied pixels" {
+    let c = Canvas.new(1, 1)
+    c.clear(0xFFFFFFFFu32)
+    c.fill_round(0, 0, 1, 1, 0, 0x80800000u32)
+    assert c.px[0] == 0xFFFF7F7Fu32
+    c.fill_round(0, 0, 1, 1, 0, 0u32)
+    assert c.px[0] == 0xFFFF7F7Fu32
+}
+
+test "rounded corners are symmetric and soft" {
+    let c = Canvas.new(16, 16)
+    c.fill_round(0, 0, 16, 16, 8, 0xFFFFFFFFu32)
+    assert c.px[0] == 0
+    assert c.px[8 * 16 + 8] == 0xFFFFFFFFu32
+    let soft: u64 = 0
+    for i in 0..256u64 {
+        assert c.px[i] == c.px[255 - i]
+        let a = c.px[i] >> 24
+        if a > 0 && a < 255 { soft += 1 }
+    }
+    assert soft > 0
+}
+
+priv fn painted_order(s: str) -> str {
+    let out = ""
+    for c in visual_chunks(s) { out.push("${c.from}-${c.to} ") }
+    out
+}
+
+test "bidi order" {
+    assert painted_order("Firefox — test") == "0-16 "
+    // Right-to-left base: the last word is painted first.
+    assert painted_order("אב גד") == "5-9 4-5 0-4 "
+    // Left-to-right base keeps the English first.
+    assert painted_order("ab אב גד") == "0-3 8-12 7-8 3-7 "
+    // Numbers keep their order inside Hebrew.
+    assert painted_order("אב 14:35") == "5-10 4-5 0-4 "
+}
+
+test "no fonts: built-in glyphs, no failure" {
+    provide { std.sys.MemFs } {
+        let t = Text.load(16.0)
+        let c = Canvas.new(100, 24)
+        assert t.width("") == 0
+        assert t.width("abc") > 0
+        t.paint(mut c, "abc \u{645}", 0, 18, 100, 0xFFFFFFFFu32)
+        let any = false
+        for p in c.px { if p != 0 { any = true } }
+        assert any
+    }
+}
+
+test "text fits, is cut with an ellipsis and clips" {
+    provide { std.sys.Host } {
+        let t = Text.load(24.0)
+        let c = Canvas.new(200, 40)
+        t.paint(mut c, "A very long window title that cannot fit مرحبا", 10, 28, 100, 0xFFFFFFFFu32)
+        let last: u64 = 0
+        for i in 0..c.px.len() {
+            if c.px[i] != 0 { last = std.num.max(last, i % 200) }
+        }
+        assert last > 70 && last <= 111
+        t.paint(mut c, "abc", 2147483647, -2147483648, 2147483647, 0xFFFFFFFFu32)
+        t.paint(mut c, "abc", -2147483648, 2147483647, 5, 0xFFFFFFFFu32)
+        t.paint(mut c, "abc", 0, 20, -4, 0xFFFFFFFFu32)
+        for n in 0..300u64 {
+            let _ = t.width("line $n\tمرحبا\u{200E}")
+        }
+        assert t.lines.len() == MAX_LINES
+    }
+}

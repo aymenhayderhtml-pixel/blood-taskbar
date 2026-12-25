@@ -1,0 +1,4 @@
+Workspace {
+    members: ["wl", "draw", "apps", "bar"]
+    toolchain: "0.0.23"
+}

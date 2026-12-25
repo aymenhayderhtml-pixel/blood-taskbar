@@ -1,0 +1,123 @@
+namespace bar
+
+/// Icons already converted for drawing, kept while the bar runs.
+pub struct Icon { app: str, letter: str, img: draw.Image }
+
+pub struct Look {
+    pub canvas: draw.Canvas
+    pub text: draw.Text
+    pub index: apps.Index
+    pub icons: Vec<Icon>
+    // logical icon size, smaller when the bar is crowded
+    icon_size: i32
+    pub scale120: u32
+}
+
+@derive(Copy)
+pub struct Colors { bg: u32, fg: u32, dim: u32, hover: u32, active: u32, accent: u32, warn: u32 }
+
+pub const DARK: Colors = Colors {
+    bg: 0xFF1C1C20, fg: 0xFFF2F2F4, dim: 0xFF6E6E78, hover: 0x16161616, active: 0x26262626, accent: 0xFFE5484D, warn: 0xFFF5A524
+}
+pub const LIGHT: Colors = Colors {
+    bg: 0xFFF1F1F4, fg: 0xFF1C1C20, dim: 0xFFA0A0AA, hover: 0x10000000, active: 0x1E000000, accent: 0xFFCE2C31, warn: 0xFFB86E00
+}
+
+priv const ICON: i32 = 32
+priv const MAX_ICONS: u64 = 64
+
+/// Logical to device pixels.
+pub fn px(scale120: u32, v: i32) -> i32 { (v * scale120.to_i32() + 60) / 120 }
+
+pub fn Look.new(w: u32, h: u32, scale120: u32, move index: apps.Index) -> Look needs { std.sys.Fs } {
+    Look {
+        canvas: draw.Canvas.new(device(w, scale120), device(h, scale120))
+        text: draw.Text.load(13.0 * scale120.to_f64() / 120.0)
+        index: move index, icons: [], icon_size: ICON, scale120
+    }
+}
+
+pub fn device(v: u32, scale120: u32) -> u32 { (v * scale120 + 60) / 120 }
+
+/// The first character of `s`, whole, or "".
+priv fn first_letter(s: str) -> str {
+    for i in 1..s.len() {
+        if s.is_char_boundary(i) { return s[0..i].clone() }
+    }
+    s.clone()
+}
+
+pub fn Look.icon(mut l: Look, app: str) -> u64 needs { std.sys.Fs } {
+    for i in 0..l.icons.len() {
+        if l.icons[i].app == app { return i }
+    }
+    if l.icons.len() >= MAX_ICONS { l.icons.clear() }
+    let size = px(l.scale120, l.icon_size).to_u32()
+    let raw = l.index.icon(app, size)
+    let letter = ""
+    if l.index.is_fallback(app, size) {
+        letter = first_letter(l.index.name(app))
+    }
+    let apps.Image { px: pixels, w, h } = move raw
+    l.icons.push(Icon { app: app.clone(), letter: move letter, img: draw.Image { px: move pixels, w, h } })
+    l.icons.len() - 1
+}
+
+pub fn Look.box(mut l: Look, x: i32, y: i32, w: i32, h: i32, r: i32, color: u32) {
+    let s = l.scale120
+    l.canvas.fill_round(px(s, x), px(s, y), px(s, x + w) - px(s, x), px(s, y + h) - px(s, y), px(s, r), color)
+}
+
+pub fn Look.write_centered(mut l: Look, s: str, x: i32, w: i32, baseline: i32, color: u32) needs { std.sys.Fs } {
+    let k = l.scale120
+    let tw = l.text.width(s)
+    let at = px(k, x) + std.num.max((px(k, w) - tw) / 2, 0)
+    l.text.paint(mut l.canvas, s, at, px(k, baseline), px(k, w), color)
+}
+
+// Draws the app's icon in the middle of a row that is `w` wide and `h` high.
+priv fn Look.app_icon(mut l: Look, app: str, w: i32, y: i32, h: i32, fg: u32) needs { std.sys.Fs } {
+    let size = std.num.min(ICON, h - 8)
+    if size != l.icon_size {
+        l.icon_size = size
+        l.icons.clear()
+    }
+    let i = l.icon(app)
+    let k = l.scale120
+    l.canvas.blit(l.icons[i].img, px(k, (w - size) / 2), px(k, y + (h - size) / 2))
+    let letter = l.icons[i].letter.clone()
+    if !letter.is_empty() { l.write_centered(letter, 0, w, y + h / 2 + 5, fg) }
+}
+
+/// Repaints the whole bar, `w` logical pixels wide, into `l.canvas`.
+pub fn Look.paint(mut l: Look, m: Model, items: Vec<Item>, hover: i32, w: i32)
+    needs { std.sys.Fs }
+{
+    let c = if m.dark { DARK } else { LIGHT }
+    let mid = w / 2
+    l.canvas.clear(c.bg)
+    for i in 0..items.len() {
+        let y = items[i].y
+        let h = items[i].h
+        if hover == i.to_i32() { l.box(4, y + 1, w - 8, h - 2, 8, c.hover) }
+        match items[i].kind {
+            .Start => {
+                for r in 0..3i32 {
+                    for q in 0..3i32 {
+                        l.box(mid - 9 + q * 7, y + h / 2 - 9 + r * 7, 4, 4, 2, c.fg)
+                    }
+                }
+            }
+            .Pin { app } => l.app_icon(app, w, y, h, c.fg)
+            .Task { win } => {
+                let focused = m.wins[win].focused
+                if focused { l.box(4, y + 1, w - 8, h - 2, 8, c.active) }
+                l.app_icon(m.wins[win].app, w, y, h, c.fg)
+                let mark = if m.wins[win].urgent { c.warn } else if focused { c.accent } else { c.dim }
+                // a short mark for a minimised window, a longer one for an open one
+                let len = if focused { 18 } else if m.wins[win].minimized { 4 } else { 10 }
+                l.box(1, y + (h - len) / 2, 3, len, 1, mark)
+            }
+        }
+    }
+}

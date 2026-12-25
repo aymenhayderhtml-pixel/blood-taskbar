@@ -1,0 +1,69 @@
+namespace bar
+
+pub enum Kind {
+    Start
+    Pin { app: str }
+    Task { win: u64 }
+}
+
+/// One clickable part of the bar, in logical pixels from the top.
+pub struct Item { pub kind: Kind, pub y: i32, pub h: i32 }
+
+priv const BUTTON: i32 = 48
+priv const BUTTON_MIN: i32 = 28
+
+/// Pinned apps with their windows in place, then other windows; the start button is at the bottom.
+pub fn layout(m: Model, height: i32) -> Vec<Item> {
+    let kinds: Vec<Kind> = []
+    for p in m.pins {
+        let running = false
+        for i in 0..m.wins.len() {
+            if m.wins[i].app == p {
+                kinds.push(Kind.Task { win: i })
+                running = true
+            }
+        }
+        if !running { kinds.push(Kind.Pin { app: p.clone() }) }
+    }
+    for i in 0..m.wins.len() {
+        if !m.pins.contains(m.wins[i].app) { kinds.push(Kind.Task { win: i }) }
+    }
+    let count = std.num.max(kinds.len().to_i32(), 1)
+    let h = std.num.clamp((height - BUTTON) / count, BUTTON_MIN, BUTTON)
+
+    let bottom = height - BUTTON
+    let items: Vec<Item> = []
+    let y: i32 = 0
+    for k in move kinds {
+        // shortcut: buttons past the end are dropped, add scrolling when about 22 on a 720 px screen is too few
+        if y + h <= bottom {
+            items.push(Item { kind: move k, y, h })
+            y += h
+        }
+    }
+    items.push(Item { kind: Kind.Start, y: bottom, h: BUTTON })
+    items
+}
+
+/// Index of the item under logical `y`, or -1.
+pub fn hit(items: Vec<Item>, y: f64) -> i32 {
+    for i in 0..items.len() {
+        if y >= items[i].y.to_f64() && y < (items[i].y + items[i].h).to_f64() { return i.to_i32() }
+    }
+    -1
+}
+
+/// The bridge command for a click, or "" when the button does nothing there.
+pub fn command(m: Model, kind: Kind, button: u32) -> str {
+    let left = button == 272
+    let middle = button == 274
+    if !left && !middle { return "" }
+    match kind {
+        .Start => if left { "G\n" } else { "O\n" }
+        .Pin { app } => if left { "L\t$app\n" } else { "N\t$app\n" }
+        .Task { win } => {
+            let id = m.wins[win].id.clone()
+            if left { "A\t$id\n" } else { "C\t$id\n" }
+        }
+    }
+}

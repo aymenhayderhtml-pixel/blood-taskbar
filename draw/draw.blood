@@ -1,0 +1,121 @@
+namespace draw
+
+/// Premultiplied ARGB8888 pixels, row-major, stride equal to `w`. `px` holds `w * h` items.
+pub struct Canvas {
+    pub px: Vec<u32>
+    pub w: u32
+    pub h: u32
+}
+
+/// Same layout as `Canvas`. An image whose `px` is shorter than `w * h` is not drawn.
+pub struct Image {
+    pub px: Vec<u32>
+    pub w: u32
+    pub h: u32
+}
+
+pub fn Canvas.new(w: u32, h: u32) -> Canvas {
+    Canvas { px: Vec.filled(w.to_u64() * h.to_u64(), 0u32), w, h }
+}
+
+pub fn Canvas.clear(mut c: Canvas, color: u32) {
+    for p in mut c.px { p = color }
+}
+
+/// Multiplies all four channels by `m / 255`, rounded, two channels per word.
+@inline
+@overflow(wrap)
+priv fn scale(p: u32, m: u32) -> u32 {
+    let rb = (p & 0xFF00FFu32) * m + 0x800080u32
+    let ag = ((p >> 8) & 0xFF00FFu32) * m + 0x800080u32
+    let rb8 = ((rb + ((rb >> 8) & 0xFF00FFu32)) >> 8) & 0xFF00FFu32
+    let ag8 = (ag + ((ag >> 8) & 0xFF00FFu32)) & 0xFF00FF00u32
+    rb8 | ag8
+}
+
+@inline
+@overflow(wrap)
+priv fn over(src: u32, dst: u32) -> u32 {
+    let a = src >> 24
+    if a == 255 { return src }
+    if src == 0 { return dst }
+    src + scale(dst, 255u32 - a)
+}
+
+/// The part of `[pos, pos + len)` inside `[0, max)`; empty as `(0, 0)`.
+priv fn clip(pos: i64, len: i64, max: u32) -> (i64, i64) {
+    let from = std.num.max(pos, 0)
+    let to = std.num.min(pos + len, max.to_i64())
+    if from >= to { (0, 0) } else { (from, to) }
+}
+
+/// Fills an anti-aliased rounded rectangle. `color` is premultiplied. A radius over half the
+/// shorter side becomes that half.
+pub fn Canvas.fill_round(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32) {
+    if w <= 0 || h <= 0 { return }
+    let left = x.to_i64()
+    let top = y.to_i64()
+    let wide = w.to_i64()
+    let high = h.to_i64()
+    let r = std.num.clamp(radius.to_i64(), 0, std.num.min(wide, high) / 2)
+    let rf = r.to_f32()
+    let (x0, x1) = clip(left, wide, c.w)
+    let (y0, y1) = clip(top, high, c.h)
+    let stride = c.w.to_i64()
+    for cy in y0..y1 {
+        let from_edge = std.num.min(cy - top, top + high - 1 - cy)
+        let inset = if from_edge < r { r } else { 0 }
+        let dy = rf - from_edge.to_f32() - 0.5
+        let mid0 = std.num.clamp(left + inset, x0, x1)
+        let mid1 = std.num.clamp(left + wide - inset, mid0, x1)
+        for cx in x0..mid0 {
+            let at = (cy * stride + cx).to_u64()
+            c.px[at] = over(corner(color, rf, cx - left, dy), c.px[at])
+        }
+        let solid = c.px.slice_mut((cy * stride + mid0).to_u64(), (cy * stride + mid1).to_u64())
+        for p in mut solid { p = over(color, p) }
+        for cx in mid1..x1 {
+            let at = (cy * stride + cx).to_u64()
+            c.px[at] = over(corner(color, rf, left + wide - 1 - cx, dy), c.px[at])
+        }
+    }
+}
+
+/// `color` weighted by how much of a corner pixel, `side` columns from the edge, is covered.
+priv fn corner(color: u32, r: f32, side: i64, dy: f32) -> u32 {
+    let dx = r - side.to_f32() - 0.5
+    let cover = std.f32.clamp(r - std.f32.sqrt(dx * dx + dy * dy) + 0.5, 0.0, 1.0)
+    scale(color, (cover * 255.0 + 0.5).to_u32())
+}
+
+pub fn Canvas.blit(mut c: Canvas, img: Image, x: i32, y: i32) {
+    let iw = img.w.to_i64()
+    if img.px.len() < img.w.to_u64() * img.h.to_u64() { return }
+    let (x0, x1) = clip(x.to_i64(), iw, c.w)
+    let (y0, y1) = clip(y.to_i64(), img.h.to_i64(), c.h)
+    let stride = c.w.to_i64()
+    for cy in y0..y1 {
+        let row = c.px.slice_mut((cy * stride + x0).to_u64(), (cy * stride + x1).to_u64())
+        let at = ((cy - y.to_i64()) * iw + x0 - x.to_i64()).to_u64()
+        for p in mut row {
+            p = over(img.px[at], p)
+            at += 1
+        }
+    }
+}
+
+/// Paints an 8-bit coverage mask in a premultiplied colour.
+priv fn blit_mask(mut c: Canvas, mask: [u8], mw: u32, mh: u32, x: i64, y: i64, color: u32) {
+    let (x0, x1) = clip(x, mw.to_i64(), c.w)
+    let (y0, y1) = clip(y, mh.to_i64(), c.h)
+    let stride = c.w.to_i64()
+    for cy in y0..y1 {
+        let row = c.px.slice_mut((cy * stride + x0).to_u64(), (cy * stride + x1).to_u64())
+        let at = ((cy - y) * mw.to_i64() + x0 - x).to_u64()
+        for p in mut row {
+            let m = mask[at].to_u32()
+            if m != 0 { p = over(scale(color, m), p) }
+            at += 1
+        }
+    }
+}

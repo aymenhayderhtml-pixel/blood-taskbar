@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Blood Taskbar
+Comment=Show the taskbar and its settings
+Keywords=dock;bar;panel;blood;taskbar;
+Icon=blood-taskbar
+Exec=open.sh
+StartupWMClass=blood-taskbar
+Terminal=false
+Categories=Utility;
+Actions=off;
+
+[Desktop Action off]
+Name=Turn off
+Exec=sh -c "/usr/bin/gnome-extensions disable blood-taskbar@local; pkill -f blood-taskbar@local/taskbar.window"
