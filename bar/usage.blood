@@ -414,7 +414,7 @@ pub fn Usage.read(mut u: Usage, ns: u64, wide: bool, mut index: apps.Index) need
     let times = app_times(u.folder, wide, mut index)
     u.top = top(u.times, times, ns, std.num.max(cores.len(), 1))
     if wide {
-        u.by_ram = by_ram(times, 14)
+        u.by_ram = by_ram(times, 9)
         u.swap = swap(info)
         u.uptime = span(number(proc_text("/proc/uptime").split(".")[0]))
     }

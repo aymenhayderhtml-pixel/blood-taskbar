@@ -8,8 +8,8 @@ A light taskbar for GNOME 50 on Wayland, written in Blood 0.0.23. `PLAN.md` expl
 
 The app "Blood Taskbar" (press Super and type its name) turns the bar on, shows it and opens a small
 window. The window shows CPU use and heat, RAM, storage, network and the five busiest
-apps, read once a second while it is open. The button beside the cross expands it: every
-CPU thread, graphs of RAM and network, RAM per app, swap and uptime.
+apps, read once a second while it is open. The button beside the cross expands it: graphs of
+CPU, RAM and network, every CPU thread, RAM per app, swap and uptime.
 Right-click the app for "Turn off".
 
 After the first login, `./install.sh` builds and restarts the bar with the new code: no new login.

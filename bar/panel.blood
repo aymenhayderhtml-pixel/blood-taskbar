@@ -166,20 +166,22 @@ pub fn Panel.paint(mut p: Panel, u: Usage, wide: bool, hover: Spot, w: i32, h: i
     p.sign(if wide { SHRINK } else { GROW }, w - 71, 26)
     p.look.box(1, 52, w - 2, 1, 0, c.active)
 
-    p.basics(u, SMALL_W.to_i32())
     // the desktop may still show the old size for a moment
-    if wide && w >= WIDE_W.to_i32() {
+    let full = wide && w >= WIDE_W.to_i32()
+    p.basics(u, full, SMALL_W.to_i32())
+    if full {
         p.look.box(420, 53, 1, 529, 0, c.active)
         p.look.box(840, 53, 1, 529, 0, c.active)
         p.graphs(u, 420)
         p.ram_list(u, 840)
+        p.threads(u, 840)
         p.look.box(1, 582, w - 2, 1, 0, c.active)
         p.facts(u)
     }
 }
 
 /// What the small window shows, and the left third of the expanded one.
-priv fn Panel.basics(mut p: Panel, u: Usage, w: i32) needs { std.sys.Fs } {
+priv fn Panel.basics(mut p: Panel, u: Usage, full: bool, w: i32) needs { std.sys.Fs } {
     let c = p.colors
     p.sign(CHIP, 41, 100)
     let _ = p.say(NORMAL, "CPU", TEXT, 82, 90, false, c.dim_text)
@@ -188,10 +190,16 @@ priv fn Panel.basics(mut p: Panel, u: Usage, w: i32) needs { std.sys.Fs } {
     if u.heat > 0 {
         let _ = p.say(SMALL, "Heat ${u.heat} \u{B0}C", TEXT, 155, 90, false, if u.heat >= 90 { c.warn } else { c.dim_text })
     }
-    p.graph(u.history, [], 176, 70, w - 176 - 54, 70)
-    let _ = p.say(SMALL, "100%", w - 46, 80, 40, false, c.dim_text)
-    let _ = p.say(SMALL, "50%", w - 46, 110, 40, false, c.dim_text)
-    let _ = p.say(SMALL, "0%", w - 46, 140, 40, false, c.dim_text)
+    if full {
+        // the graph is in the middle column
+        p.fill(212, 98, w - 212 - 58, 11, u.cpu.percent, 100, if u.cpu.percent >= 90 { c.warn } else { c.accent })
+        let _ = p.say(NORMAL, u.cpu.text, w - 16, 109, 40, true, c.dim_text)
+    } else {
+        p.graph(u.history, [], 176, 70, w - 176 - 54, 70)
+        let _ = p.say(SMALL, "100%", w - 46, 80, 40, false, c.dim_text)
+        let _ = p.say(SMALL, "50%", w - 46, 110, 40, false, c.dim_text)
+        let _ = p.say(SMALL, "0%", w - 46, 140, 40, false, c.dim_text)
+    }
     p.line(166, w)
 
     p.meter(RAM, "RAM", u.memory, 166, w)
@@ -228,35 +236,24 @@ priv fn Panel.graphs(mut p: Panel, u: Usage, x: i32) needs { std.sys.Fs } {
     let c = p.colors
     let left = x + 18
     let right = x + 402
-    let _ = p.say(STRONG, "CPU threads", left, 82, 150, false, c.fg)
-    // shortcut: 16 threads fit, group them when a PC with more matters
-    let n = std.num.min(u.cores.len(), 16).to_i32()
-    let _ = p.say(NORMAL, "${u.cores.len()} threads", right, 82, 120, true, c.dim_text)
-    let rows = std.num.max((n + 1) / 2, 1)
-    let step = std.num.min(134 / rows, 32)
-    for i in 0..n {
-        let cx = if i < rows { left } else { x + 218 }
-        let y = 94 + i % rows * step
-        let share = u.cores[i.to_u64()]
-        let _ = p.say(SMALL, "${i + 1}", cx, y + 14, 20, false, c.dim_text)
-        p.fill(cx + 22, y + 5, 118, 9, share, 100, if share >= 90 { c.warn } else { c.accent })
-        let _ = p.say(SMALL, "${std.num.max(share, 0)}%", cx + 184, y + 14, 40, true, c.fg)
-    }
-    p.look.box(x + 14, 234, 392, 1, 0, c.active)
+    let _ = p.say(STRONG, "CPU, last minute", left, 82, 200, false, c.fg)
+    let _ = p.say(NORMAL, u.cpu.text, right, 82, 160, true, c.dim_text)
+    p.graph(u.history, [], left, 96, 384, 118)
+    p.look.box(x + 14, 229, 392, 1, 0, c.active)
 
-    let _ = p.say(STRONG, "RAM, last minute", left, 262, 200, false, c.fg)
-    let _ = p.say(NORMAL, u.memory.text, right, 262, 160, true, c.dim_text)
-    p.graph(u.ram_history, [], left, 276, 384, 118)
-    p.look.box(x + 14, 408, 392, 1, 0, c.active)
+    let _ = p.say(STRONG, "RAM, last minute", left, 258, 200, false, c.fg)
+    let _ = p.say(NORMAL, u.memory.text, right, 258, 160, true, c.dim_text)
+    p.graph(u.ram_history, [], left, 272, 384, 118)
+    p.look.box(x + 14, 405, 392, 1, 0, c.active)
 
     // 100 KB/s at least, so that a quiet network looks quiet
     let peak: f32 = 100000.0
     for v in u.down_history { peak = std.num.max(peak, v) }
     for v in u.up_history { peak = std.num.max(peak, v) }
     let top = rate(peak.to_u64(), SECOND)
-    let _ = p.say(STRONG, "Network, last minute", left, 436, 200, false, c.fg)
-    let _ = p.say(NORMAL, "top line $top", right, 436, 170, true, c.dim_text)
-    p.graph(u.down_history.map { v => v / peak }, u.up_history.map { v => v / peak }, left, 450, 384, 98)
+    let _ = p.say(STRONG, "Network, last minute", left, 434, 200, false, c.fg)
+    let _ = p.say(NORMAL, "top line $top", right, 434, 170, true, c.dim_text)
+    p.graph(u.down_history.map { v => v / peak }, u.up_history.map { v => v / peak }, left, 448, 384, 98)
     p.look.box(left, 562, 14, 3, 1, c.accent)
     let _ = p.say(SMALL, "Download", left + 20, 568, 80, false, c.dim_text)
     p.look.box(left + 110, 562, 14, 3, 1, c.dim_text)
@@ -275,6 +272,26 @@ priv fn Panel.ram_list(mut p: Panel, u: Usage, x: i32) needs { std.sys.Fs } {
         p.app(u.by_ram[i].id, x + LEFT, y, 122)
         let _ = p.say(NORMAL, amount(u.by_ram[i].ram), x + 262, y + 22, 76, true, c.fg)
         p.fill(x + 278, y + 12, 66, 9, share(u.by_ram[i].ram, u.by_ram[0].ram), 100, c.accent)
+    }
+}
+
+/// How busy each CPU thread is, below the RAM list.
+priv fn Panel.threads(mut p: Panel, u: Usage, x: i32) needs { std.sys.Fs } {
+    let c = p.colors
+    p.look.box(x + 14, 405, 332, 1, 0, c.active)
+    let _ = p.say(STRONG, "CPU threads", x + 18, 434, 150, false, c.fg)
+    let _ = p.say(NORMAL, "${u.cores.len()} threads", x + 344, 434, 120, true, c.dim_text)
+    // shortcut: 16 threads fit, group them when a PC with more matters
+    let n = std.num.min(u.cores.len(), 16).to_i32()
+    let rows = std.num.max((n + 1) / 2, 1)
+    let step = std.num.min(134 / rows, 32)
+    for i in 0..n {
+        let cx = if i < rows { x + 18 } else { x + 190 }
+        let y = 446 + i % rows * step
+        let share = u.cores[i.to_u64()]
+        let _ = p.say(SMALL, "${i + 1}", cx, y + 14, 20, false, c.dim_text)
+        p.fill(cx + 22, y + 5, 88, 9, share, 100, if share >= 90 { c.warn } else { c.accent })
+        let _ = p.say(SMALL, "${std.num.max(share, 0)}%", cx + 154, y + 14, 40, true, c.fg)
     }
 }
 
