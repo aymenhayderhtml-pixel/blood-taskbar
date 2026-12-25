@@ -1,9 +1,9 @@
 namespace bar
 
-priv const SETTINGS_W: u32 = 380
-priv const SETTINGS_H: u32 = 316
-priv const SWITCH_Y: i32 = 230
-priv const SWITCH_H: i32 = 72
+priv const SETTINGS_W: u32 = 420
+priv const SETTINGS_H: u32 = 648
+priv const SWITCH_Y: i32 = 588
+priv const SWITCH_H: i32 = 60
 priv const SECOND: u64 = 1000000000
 
 /// What a place in the settings window does when clicked.
@@ -36,45 +36,6 @@ priv fn always_shown(file: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.exists(file)? } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn Look.write_at(mut l: Look, s: str, x: i32, w: i32, baseline: i32, color: u32) needs { std.sys.Fs } {
-    let k = l.scale120
-    l.text.paint(mut l.canvas, s, px(k, x), px(k, baseline), px(k, w), color)
-}
-
-priv fn Look.paint_settings(mut l: Look, dark: bool, meters: Vec<Meter>, always: bool, hover: Spot, w: i32, h: i32)
-    needs { std.sys.Fs }
-{
-    let c = if dark { DARK } else { LIGHT }
-    // outside the round corners the window is see-through
-    l.canvas.clear(0)
-    l.box(0, 0, w, h, 14, c.dim)
-    l.box(1, 1, w - 2, h - 2, 13, c.bg)
-
-    let i = l.icon("blood-taskbar.desktop")
-    let k = l.scale120
-    l.canvas.blit(l.icons[i].img, px(k, 14), px(k, 11))
-    l.write_at("Blood Taskbar", 56, w - 110, 32, c.fg)
-    if hover == Spot.Close { l.box(w - 42, 11, 30, 30, 15, c.active) }
-    l.write_centered("\u{D7}", w - 42, 30, 31, c.fg)
-
-    for n in 0..meters.len() {
-        let y = 64 + n.to_i32() * 52
-        let p = std.num.max(meters[n].percent, 0)
-        l.write_at(meters[n].name, 20, w / 2, y + 16, c.fg)
-        let tw = l.text.width(meters[n].text) * 120 / k.to_i32()
-        l.write_at(meters[n].text, w - 20 - tw, tw + 4, y + 16, c.dim_text)
-        l.box(20, y + 27, w - 40, 8, 4, c.active)
-        if p > 0 { l.box(20, y + 27, std.num.max((w - 40) * p / 100, 8), 8, 4, if p >= 90 { c.warn } else { c.accent }) }
-    }
-
-    let y = SWITCH_Y
-    l.box(12, y, w - 24, SWITCH_H, 10, if hover == Spot.Always { c.active } else { c.hover })
-    l.write_at("Always show the taskbar", 28, w - 120, y + 30, c.fg)
-    l.write_at(if always { "It stays on the left" } else { "It hides when the mouse leaves" }, 28, w - 120, y + 52, c.dim_text)
-    l.box(w - 76, y + 24, 44, 24, 12, if always { c.accent } else { c.dim })
-    l.box(if always { w - 53 } else { w - 73 }, y + 27, 18, 18, 9, 0xFFFFFFFF)
-}
-
 /// The window of the app "Blood Taskbar".
 priv fn run_settings(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, wl.Sys, Io, Disk } {
     let home = std.sys.Env.var("HOME") ?? ""
@@ -88,7 +49,7 @@ priv fn run_settings(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
     }
     let w: u32 = SETTINGS_W
     let h: u32 = SETTINGS_H
-    let look = Look.new(w, h, 120, apps.Index.load(home, dirs))
+    let panel = Panel.new(w, h, 120, dark, apps.Index.load(home, dirs))
     let always = always_shown(file)
     let hover = Spot.Nothing
     let pressed = Spot.Nothing
@@ -97,22 +58,19 @@ priv fn run_settings(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
     let shown = false
     let events: Vec<wl.Event> = []
     let open = true
-    let before = ticks(proc_text("/proc/stat"))
+    let usage = Usage.new(mut panel.look.index)
     let read_at = std.sys.Clock.now()
-    let meters: Vec<Meter> = [cpu(before, before), memory(proc_text("/proc/meminfo")), disk()]
     while open {
         let age = std.sys.Clock.now() - read_at
         if age >= SECOND {
-            let now = ticks(proc_text("/proc/stat"))
-            meters = [cpu(before, now), memory(proc_text("/proc/meminfo")), disk()]
-            before = now
+            usage.read(age, mut panel.look.index)
             read_at += age
             age = 0
             dirty = shown
         }
         if dirty {
-            look.paint_settings(dark, meters, always, hover, w.to_i32(), h.to_i32())
-            win.present(look.canvas.px.view_of(), look.canvas.w, look.canvas.h)
+            panel.paint(usage, always, hover, w.to_i32(), h.to_i32())
+            win.present(panel.look.canvas.px.view_of(), panel.look.canvas.w, panel.look.canvas.h)
             dirty = false
         }
         let fds: [Pfd; 1] = [Pfd { fd: win.raw_fd(), events: 1, revents: 0 }]
@@ -124,7 +82,7 @@ priv fn run_settings(dark: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
                 .Configure { w: nw, h: nh, scale120 } => {
                     w = nw
                     h = nh
-                    look = Look.new(w, h, scale120, apps.Index.load(home, dirs))
+                    panel = Panel.new(w, h, scale120, dark, apps.Index.load(home, dirs))
                     shown = true
                     dirty = true
                 }

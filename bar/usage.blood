@@ -4,8 +4,8 @@ pub extern service Disk {
     fn statvfs(path: std.ffi.CStr, @ptr mut out: [u64]) -> i32 = "statvfs";
 }
 
-/// One line of the usage list. `percent` is -1 while not known.
-pub struct Meter { pub name: str, pub percent: i32, pub text: str }
+/// `percent` is -1 while not known.
+pub struct Meter { pub percent: i32, pub text: str }
 
 /// Processor time since the start, in ticks.
 @derive(Copy)
@@ -38,15 +38,16 @@ pub fn share(part: u64, whole: u64) -> i32 {
 pub fn cpu(before: Ticks, now: Ticks) -> Meter {
     let known = before.total > 0 && now.total > before.total && now.busy >= before.busy
     let p = if known { share(now.busy - before.busy, now.total - before.total) } else { -1 }
-    Meter { name: "Processor", percent: p, text: if p < 0 { "\u{2026}" } else { "$p %" } }
+    Meter { percent: p, text: if p < 0 { "\u{2026}" } else { "$p%" } }
 }
 
 /// `used` of `total`, both in tenths of a gigabyte.
-priv fn sizes(name: str, used: u64, total: u64) -> Meter {
+priv fn sizes(used: u64, total: u64) -> Meter {
     let p = share(used, total)
-    if p < 0 { return Meter { name: name.clone(), percent: p, text: "\u{2026}" } }
+    if p < 0 { return Meter { percent: p, text: "\u{2026}" } }
     let (a, b, c, d) = (used / 10, used % 10, total / 10, total % 10)
-    Meter { name: name.clone(), percent: p, text: "$a.$b of $c.$d GB" }
+    // the picture has room for a decimal only while the number is short
+    Meter { percent: p, text: if c >= 100 { "$a / $c GB" } else { "$a.$b / $c.$d GB" } }
 }
 
 /// Reads /proc/meminfo.
@@ -59,19 +60,250 @@ pub fn memory(info: str) -> Meter {
         if f[0] == "MemTotal:" { total = number(f[1]) }
         if f[0] == "MemAvailable:" { free = number(f[1]) }
     }
-    sizes("Memory", (total - std.num.min(free, total)) * 10 / 1048576, total * 10 / 1048576)
+    sizes((total - std.num.min(free, total)) * 10 / 1048576, total * 10 / 1048576)
 }
 
 /// The disk that holds the system.
 priv fn disk() -> Meter needs { Disk } {
     // struct statvfs: block size, fragment size, blocks, free, free for users
     let v: [u64; 16] = [0; 16]
-    if Disk.statvfs(c"/", mut v) != 0 { return sizes("Disk", 0, 0) }
+    if Disk.statvfs(c"/", mut v) != 0 { return sizes(0, 0) }
     let used = v[2] - std.num.min(v[3], v[2])
     let unit = v[1]
-    sizes("Disk", used * unit / 100000000, (used + v[4]) * unit / 100000000)
+    sizes(used * unit / 100000000, (used + v[4]) * unit / 100000000)
 }
 
 priv fn proc_text(path: str) -> str needs { std.sys.Fs } {
     try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+}
+
+/// Average speed of all processors, like "2.3 GHz", or "".
+priv fn speed() -> str needs { std.sys.Fs } {
+    let sum: u64 = 0
+    let n: u64 = 0
+    while n < 1024 {
+        let khz = number(proc_text("/sys/devices/system/cpu/cpu$n/cpufreq/scaling_cur_freq").trim())
+        if khz == 0 { break }
+        sum += khz
+        n += 1
+    }
+    if n == 0 { return "" }
+    let tenths = (sum / n + 50000) / 100000
+    let (a, b) = (tenths / 10, tenths % 10)
+    "\u{2248} $a.$b GHz"
+}
+
+/// Bytes since the start.
+@derive(Copy)
+pub struct Traffic { pub down: u64, pub up: u64 }
+
+/// Adds up the lines of /proc/net/dev whose interface is in `real`.
+pub fn traffic(dev: str, real: Vec<str>) -> Traffic {
+    let t = Traffic { down: 0, up: 0 }
+    for line in dev.split("\n") {
+        let parts = line.split(":")
+        if parts.len() != 2 || !real.contains(parts[0].trim()) { continue }
+        let f = words(parts[1])
+        if f.len() < 9 { continue }
+        t.down += number(f[0])
+        t.up += number(f[8])
+    }
+    t
+}
+
+/// Real network cards only: a VPN or container would count the same bytes twice.
+priv fn cards() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("/sys/class/net") ?? [] {
+        if std.sys.Fs.exists("/sys/class/net/${e.name}/device") ?? false { out.push(e.name.clone()) }
+    }
+    out
+}
+
+/// `bytes` moved in `ns` nanoseconds, like "12.4 KB/s".
+pub fn rate(bytes: u64, ns: u64) -> str {
+    let ms = std.num.max(ns / 1000000, 1)
+    // bytes per millisecond are kilobytes per second
+    let tenths = bytes * 10 / ms
+    let unit = "KB/s"
+    if tenths >= 10000 {
+        tenths /= 1000
+        unit = "MB/s"
+    }
+    let (a, b) = (tenths / 10, tenths % 10)
+    "$a.$b $unit"
+}
+
+/// A group of processes that systemd started for one app.
+pub struct Unit { pub id: str, pub pid: str }
+
+/// The desktop id, without its ending, in names like `app-gnome-org.gnome.Maps-123.scope`,
+/// `snap.firefox.firefox-UUID.scope` or `app-dbus-:1.2-org.gnome.Nautilus.slice`. Other units give "".
+pub fn unit_app(unit: str) -> Unit {
+    let none = Unit { id: "", pid: "" }
+    let dot = unit.rfind(".") ?? 0
+    let kind: str = unit[dot..unit.len()].clone()
+    let name: str = unit[0..dot].clone()
+    if kind != ".scope" && kind != ".slice" && kind != ".service" { return none }
+    if name.starts_with("snap.") {
+        let f = name.split(".")
+        // the end is a UUID of 36 characters behind a dash
+        if f.len() != 3 || f[2].len() <= 37 { return none }
+        let app: str = f[2][0..f[2].clone().len() - 37]
+        return Unit { id: "${f[1]}_$app", pid: "" }
+    }
+    if !name.starts_with("app-") { return none }
+    let id: str = name[4..name.len()].clone()
+    let pid = ""
+    if kind == ".scope" {
+        let cut = id.rfind("-") ?? 0
+        if cut == 0 { return none }
+        pid = id[cut + 1..id.len()].clone()
+        id = id[0..cut].clone()
+    }
+    id = id.split("@")[0].clone()
+    for by in ["gnome-", "flatpak-", "KDE-"] {
+        if id.starts_with(by) {
+            id = id[by.len()..id.len()].clone()
+            break
+        }
+    }
+    id = id.replace("\\x2d", "-")
+    if id.starts_with("dbus-:") {
+        let rest: str = id[6..id.len()].clone()
+        let cut = rest.find("-") ?? 0
+        id = rest[cut + 1..rest.len()].clone()
+    }
+    Unit { id: id.clone(), pid: pid.clone() }
+}
+
+/// Processor time of one app in microseconds, over its whole life.
+pub struct AppTime { pub id: str, pub name: str, pub used: u64, pub pid: str }
+
+/// The folder in which systemd keeps this user's apps, or "".
+priv fn apps_folder() -> str needs { std.sys.Fs } {
+    let own = proc_text("/proc/self/cgroup")
+    let from = own.find("/user.slice/") ?? own.len()
+    let to = own.find("/app.slice") ?? 0
+    if from >= to { return "" }
+    let path: str = own[from..to]
+    "/sys/fs/cgroup$path/app.slice"
+}
+
+priv fn app_times(folder: str, mut index: apps.Index) -> Vec<AppTime> needs { std.sys.Fs } {
+    let out: Vec<AppTime> = []
+    if folder.is_empty() { return out }
+    let strays: Vec<AppTime> = []
+    for e in std.sys.Fs.list(folder) ?? [] {
+        let u = unit_app(e.name)
+        if u.id.is_empty() { continue }
+        let known = index.known("${u.id}.desktop")
+        if !known && u.pid.is_empty() { continue }
+        let f = words(proc_text("$folder/${e.name}/cpu.stat").split("\n")[0])
+        if f.len() != 2 || f[0] != "usage_usec" { continue }
+        let t = AppTime { id: u.id.clone(), name: index.name("${u.id}.desktop"), used: number(f[1]), pid: u.pid.clone() }
+        if known { add_time(mut out, move t) } else { strays.push(move t) }
+    }
+    // Some apps move themselves to a second group under another name, with the same process number.
+    for s in strays {
+        for i in 0..out.len() {
+            if out[i].pid == s.pid {
+                out[i].used += s.used
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn add_time(mut all: Vec<AppTime>, move t: AppTime) {
+    for i in 0..all.len() {
+        // two entries with one name are one app to the user
+        if all[i].name == t.name {
+            all[i].used += t.used
+            if all[i].pid.is_empty() { all[i].pid = t.pid.clone() }
+            return
+        }
+    }
+    all.push(move t)
+}
+
+/// `tenths` is the share of all processors, in tenths of a percent.
+pub struct Top { pub id: str, pub tenths: i32 }
+
+/// The five busiest apps between two readings `ns` apart, busiest first.
+pub fn top(before: Vec<AppTime>, now: Vec<AppTime>, ns: u64, cpus: u64) -> Vec<Top> {
+    let room = std.num.max(ns / 1000 * cpus, 1)
+    let out: Vec<Top> = []
+    for a in now {
+        for b in before {
+            if b.name == a.name {
+                // a closed window of the app takes its time with it
+                let used = if a.used > b.used { a.used - b.used } else { 0 }
+                let t = Top { id: a.id.clone(), tenths: std.num.min(used * 1000 / room, 1000).to_i32() }
+                let at = out.len()
+                while at > 0 && out[at - 1].tenths < t.tenths { at -= 1 }
+                let _ = try out.insert(at, move t)
+                break
+            }
+        }
+    }
+    if out.len() > 5 { out.truncate(5) }
+    out
+}
+
+priv const HISTORY: u64 = 60
+
+/// Everything the window shows, read once a second.
+pub struct Usage {
+    pub cpu: Meter
+    pub speed: str
+    /// The last minute, as shares from 0 to 1.
+    pub history: Vec<f32>
+    pub memory: Meter
+    pub disk: Meter
+    pub down: str
+    pub up: str
+    pub top: Vec<Top>
+    priv ticks: Ticks
+    priv traffic: Traffic
+    priv times: Vec<AppTime>
+    priv folder: str
+    priv cpus: u64
+}
+
+pub fn Usage.new(mut index: apps.Index) -> Usage needs { std.sys.Fs, Disk } {
+    let stat = proc_text("/proc/stat")
+    let first = ticks(stat)
+    let cpus: u64 = 0
+    for line in stat.split("\n") { if line.starts_with("cpu") { cpus += 1 } }
+    let folder = apps_folder()
+    let times = app_times(folder, mut index)
+    Usage {
+        cpu: cpu(first, first), speed: speed(), history: [], memory: memory(proc_text("/proc/meminfo")), disk: disk()
+        down: rate(0, 0), up: rate(0, 0), top: [], ticks: first
+        traffic: traffic(proc_text("/proc/net/dev"), cards())
+        // the first line counts all processors together
+        times: move times, folder: move folder, cpus: std.num.max(cpus, 2) - 1
+    }
+}
+
+/// Reads again, `ns` nanoseconds after the last time.
+pub fn Usage.read(mut u: Usage, ns: u64, mut index: apps.Index) needs { std.sys.Fs, Disk } {
+    let now = ticks(proc_text("/proc/stat"))
+    u.cpu = cpu(u.ticks, now)
+    u.ticks = now
+    if u.cpu.percent >= 0 { u.history.push(u.cpu.percent.to_f32() / 100.0) }
+    if u.history.len() > HISTORY { let _ = try u.history.remove(0) }
+    u.speed = speed()
+    u.memory = memory(proc_text("/proc/meminfo"))
+    u.disk = disk()
+    let t = traffic(proc_text("/proc/net/dev"), cards())
+    // the counters start again when a card is switched off and on
+    u.down = rate(if t.down > u.traffic.down { t.down - u.traffic.down } else { 0 }, ns)
+    u.up = rate(if t.up > u.traffic.up { t.up - u.traffic.up } else { 0 }, ns)
+    u.traffic = t
+    let times = app_times(u.folder, mut index)
+    u.top = top(u.times, times, ns, u.cpus)
+    u.times = move times
 }

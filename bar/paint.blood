@@ -9,18 +9,18 @@ pub struct Look {
     pub index: apps.Index
     pub icons: Vec<Icon>
     // logical icon size, smaller when the bar is crowded
-    icon_size: i32
+    pub icon_size: i32
     pub scale120: u32
 }
 
 @derive(Copy)
-pub struct Colors { bg: u32, fg: u32, dim: u32, dim_text: u32, hover: u32, active: u32, accent: u32, warn: u32 }
+pub struct Colors { bg: u32, fg: u32, dim: u32, dim_text: u32, hover: u32, active: u32, accent: u32, tint: u32, warn: u32 }
 
 pub const DARK: Colors = Colors {
-    bg: 0xFF1C1C20, fg: 0xFFF2F2F4, dim: 0xFF6E6E78, dim_text: 0xFFA6A6B0, hover: 0x16161616, active: 0x26262626, accent: 0xFFE5484D, warn: 0xFFF5A524
+    bg: 0xFF1C1C20, fg: 0xFFF2F2F4, dim: 0xFF6E6E78, dim_text: 0xFFA6A6B0, hover: 0x16161616, active: 0x26262626, accent: 0xFFE5484D, tint: 0x45451617, warn: 0xFFF5A524
 }
 pub const LIGHT: Colors = Colors {
-    bg: 0xFFF1F1F4, fg: 0xFF1C1C20, dim: 0xFFA0A0AA, dim_text: 0xFF5C5C66, hover: 0x10000000, active: 0x1E000000, accent: 0xFFCE2C31, warn: 0xFFB86E00
+    bg: 0xFFF1F1F4, fg: 0xFF1C1C20, dim: 0xFFA0A0AA, dim_text: 0xFF5C5C66, hover: 0x10000000, active: 0x1E000000, accent: 0xFFCE2C31, tint: 0x33290A0B, warn: 0xFFB86E00
 }
 
 priv const ICON: i32 = 32

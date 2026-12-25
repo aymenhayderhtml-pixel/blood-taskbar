@@ -90,6 +90,16 @@ priv fn Index.cached(mut ix: Index, id: str, size_px: u32) -> u64 needs { std.sy
     ix.icons.len() - 1
 }
 
+/// Whether there is a `.desktop` file for `desktop_id`.
+pub fn Index.known(mut ix: Index, desktop_id: str) -> bool needs { std.sys.Fs } {
+    !ix.app(desktop_id).icon.is_empty()
+}
+
+/// Draws SVG text into a `size_px` square; empty when it is not valid.
+pub fn from_svg(text: str, size_px: u32) -> Image {
+    decode(std.bytes.of_str(text), size_px) ?? Image { px: [], w: 0, h: 0 }
+}
+
 priv fn Index.app(mut ix: Index, id: str) -> App needs { std.sys.Fs } {
     for app in ix.apps {
         if app.id == id { return app.clone() }

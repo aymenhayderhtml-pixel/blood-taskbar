@@ -1,0 +1,190 @@
+namespace bar
+
+/// Draws the window of the app "Blood Taskbar". All positions are logical pixels.
+pub struct Panel {
+    pub look: Look
+    colors: Colors
+    logo: draw.Image
+    signs: Vec<draw.Image>
+    fonts: Vec<draw.Text>
+}
+
+// The order of `Panel.fonts`.
+priv const SMALL: u64 = 0
+priv const NORMAL: u64 = 1
+priv const STRONG: u64 = 2
+priv const TITLE: u64 = 3
+priv const BIG: u64 = 4
+priv const FONT_SIZES: [f64; 5] = [13.0, 16.0, 17.0, 21.0, 29.0]
+
+priv const LEFT: i32 = 20
+priv const TEXT: i32 = 82
+priv const APP_ICON: i32 = 26
+
+// The order of `Panel.signs`, each with its size.
+priv const CHIP: u64 = 0
+priv const RAM: u64 = 1
+priv const DRIVE: u64 = 2
+priv const NET: u64 = 3
+priv const LIST: u64 = 4
+priv const DOWN: u64 = 5
+priv const UP: u64 = 6
+priv const CROSS: u64 = 7
+priv const SIGN_SIZES: [i32; 8] = [42, 42, 36, 38, 22, 14, 14, 18]
+
+/// Pictures on a 24 by 24 grid. GREY and RED become colours of the style.
+priv const SIGNS: [str; 8] = [
+    "<path fill='GREY' fill-rule='evenodd' d='M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM6.5 6.5v11h11v-11z'/><path fill='GREY' d='M8.5 8.500h7v7h-7zM6.500 1h1.600v3H6.500zM11.200 1h1.600v3h-1.600zM15.900 1h1.600v3h-1.600zM6.500 20h1.600v3H6.500zM11.200 20h1.600v3h-1.600zM15.900 20h1.600v3h-1.600zM1 6.500h3v1.600H1zM1 11.200h3v1.600H1zM1 15.900h3v1.600H1zM20 6.500h3v1.600h-3zM20 11.200h3v1.600h-3zM20 15.900h3v1.600h-3z'/>"
+    "<path fill='GREY' fill-rule='evenodd' d='M2 5h20a1 1 0 0 1 1 1v10H1V6a1 1 0 0 1 1-1zM4 8v5h2.500V8zM8.500 8v5H11V8zM13 8v5h2.500V8zM17.500 8v5H20V8z'/><path fill='GREY' d='M2 16h2.500v2.500H2zM6 16h2.500v2.500H6zM10 16h2.500v2.500H10zM14 16h2.500v2.500H14zM18 16h2.500v2.500H18z'/>"
+    "<path fill='GREY' fill-rule='evenodd' d='M4 1h16a1.500 1.500 0 0 1 1.500 1.500v19A1.500 1.500 0 0 1 20 23H4a1.500 1.500 0 0 1-1.500-1.500v-19A1.500 1.500 0 0 1 4 1zM12 4.500a6.500 6.500 0 1 0 0 13a6.500 6.500 0 1 0 0-13zM5.500 18.800a1.200 1.200 0 1 0 0 2.400a1.200 1.200 0 1 0 0-2.400zM18.500 18.800a1.200 1.200 0 1 0 0 2.400a1.200 1.200 0 1 0 0-2.400z'/><circle cx='12' cy='11' r='2.200' fill='GREY'/>"
+    "<path fill='GREY' d='M7 2l6 7H9v9H5V9H1zM17 22l-6-7h4V6h4v9h4z'/>"
+    "<path fill='GREY' d='M1 4h3v3H1zM1 10.500h3v3H1zM1 17h3v3H1zM7 4.500h16v2H7zM7 11h12v2H7zM7 17.500h16v2H7z'/>"
+    "<path fill='RED' d='M10.500 2h3v14l5-5 2.100 2.100L12 21.700l-8.600-8.600L5.500 11l5 5z'/>"
+    "<path fill='RED' d='M10.500 22h3V8l5 5 2.100-2.100L12 2.300l-8.600 8.600L5.500 13l5-5z'/>"
+    "<path fill='GREY' d='M4.200 2L12 9.800 19.800 2 22 4.200 14.200 12 22 19.800 19.800 22 12 14.200 4.200 22 2 19.800 9.800 12 2 4.200z'/>"
+]
+
+priv fn web_color(color: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for i in 0..6u32 {
+        let d = (color >> (20 - i * 4) & 15).to_u64()
+        let digit: str = digits[d..d + 1]
+        out = "$out$digit"
+    }
+    out
+}
+
+priv fn as_image(move raw: apps.Image) -> draw.Image {
+    let apps.Image { px: pixels, w, h } = move raw
+    draw.Image { px: move pixels, w, h }
+}
+
+pub fn Panel.new(w: u32, h: u32, scale120: u32, dark: bool, move index: apps.Index) -> Panel needs { std.sys.Fs } {
+    let c = if dark { DARK } else { LIGHT }
+    let look = Look.new(w, h, scale120, move index)
+    look.icon_size = APP_ICON
+    let signs: Vec<draw.Image> = []
+    for i in 0..SIGNS.len() {
+        let body = SIGNS[i].replace("GREY", web_color(c.dim_text)).replace("RED", web_color(c.accent))
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' width='24' height='24'>$body</svg>"
+        signs.push(as_image(apps.from_svg(svg, px(scale120, SIGN_SIZES[i]).to_u32())))
+    }
+    let logo = as_image(look.index.icon("blood-taskbar.desktop", px(scale120, 36).to_u32()))
+    let fonts: Vec<draw.Text> = []
+    for size in FONT_SIZES { fonts.push(draw.Text.load(size * scale120.to_f64() / 120.0)) }
+    Panel {
+        look: move look, colors: c, logo: move logo, signs: move signs
+        fonts: move fonts
+    }
+}
+
+/// Writes `s` on `baseline`, from `x`, or up to `x` when `right`. Returns its width.
+priv fn Panel.say(mut p: Panel, font: u64, s: str, x: i32, baseline: i32, max: i32, right: bool, color: u32) -> i32
+    needs { std.sys.Fs }
+{
+    let k = p.look.scale120
+    let room = px(k, max)
+    let tw = std.num.min(p.fonts[font].width(s), room)
+    let at = if right { px(k, x) - tw } else { px(k, x) }
+    // font_raster cannot use the weights inside a font file, so bold is the same text again beside itself
+    let again = if font < STRONG { 0 } else { std.num.max((FONT_SIZES[font] * k.to_f64() / 120.0 / 25.0 + 0.5).to_i32(), 1) }
+    for i in 0..again + 1 { p.fonts[font].paint(mut p.look.canvas, s, at + i, px(k, baseline), room, color) }
+    tw * 120 / k.to_i32()
+}
+
+priv fn Panel.sign(mut p: Panel, which: u64, mid_x: i32, mid_y: i32) {
+    let k = p.look.scale120
+    let half = SIGN_SIZES[which] / 2
+    p.look.canvas.blit(p.signs[which], px(k, mid_x - half), px(k, mid_y - half))
+}
+
+priv fn Panel.line(mut p: Panel, y: i32, w: i32) { p.look.box(14, y, w - 28, 1, 0, p.colors.active) }
+
+/// A bar filled to `part` of `whole`.
+priv fn Panel.fill(mut p: Panel, x: i32, y: i32, w: i32, h: i32, part: i32, whole: i32, color: u32) {
+    p.look.box(x, y, w, h, h / 2, p.colors.active)
+    let long = w * std.num.clamp(part, 0, whole) / whole
+    if long > 0 { p.look.box(x, y, std.num.max(long, h), h, h / 2, color) }
+}
+
+priv fn Panel.meter(mut p: Panel, sign: u64, name: str, m: Meter, y: i32, w: i32) needs { std.sys.Fs } {
+    let c = p.colors
+    p.sign(sign, 41, y + 34)
+    let _ = p.say(NORMAL, name, TEXT, y + 28, 120, false, c.dim_text)
+    let _ = p.say(STRONG, m.text, TEXT, y + 51, 126, false, c.fg)
+    p.fill(212, y + 32, w - 212 - 58, 11, m.percent, 100, if m.percent >= 90 { c.warn } else { c.accent })
+    let share = if m.percent < 0 { "\u{2026}" } else { "${m.percent}%" }
+    let _ = p.say(NORMAL, share, w - 16, y + 43, 40, true, c.dim_text)
+}
+
+pub fn Panel.paint(mut p: Panel, u: Usage, always: bool, hover: Spot, w: i32, h: i32) needs { std.sys.Fs } {
+    let c = p.colors
+    let k = p.look.scale120
+    // outside the round corners the window is see-through
+    p.look.canvas.clear(0)
+    p.look.box(0, 0, w, h, 14, c.accent)
+    p.look.box(1, 1, w - 2, h - 2, 13, c.bg)
+
+    p.look.canvas.blit(p.logo, px(k, LEFT), px(k, 8))
+    let _ = p.say(TITLE, "Blood Taskbar", 72, 33, w - 140, false, c.fg)
+    if hover == Spot.Close { p.look.box(w - 46, 9, 34, 34, 17, c.active) }
+    p.sign(CROSS, w - 29, 26)
+    p.look.box(1, 52, w - 2, 1, 0, c.active)
+
+    p.sign(CHIP, 41, 100)
+    let _ = p.say(NORMAL, "Processor", TEXT, 86, 90, false, c.dim_text)
+    let _ = p.say(BIG, u.cpu.text, TEXT, 122, 90, false, c.fg)
+    let _ = p.say(SMALL, u.speed, TEXT, 147, 90, false, c.dim_text)
+    let gw = w - 176 - 54
+    p.look.box(176, 70, gw, 70, 5, c.active)
+    p.look.box(177, 71, gw - 2, 68, 4, c.bg)
+    // a full minute is wide, a new graph grows in from the right
+    let wide = (gw - 4) * (u.history.len().to_i32() - 1) / (HISTORY.to_i32() - 1)
+    let from = px(k, 176 + gw - 2 - wide)
+    p.look.canvas.graph(u.history, from, px(k, 72), px(k, 176 + gw - 2) - from, px(k, 138) - px(k, 72)
+        2.0 * k.to_f32() / 120.0, c.accent, c.tint)
+    let _ = p.say(SMALL, "100%", w - 46, 80, 40, false, c.dim_text)
+    let _ = p.say(SMALL, "50%", w - 46, 110, 40, false, c.dim_text)
+    let _ = p.say(SMALL, "0%", w - 46, 140, 40, false, c.dim_text)
+    p.line(166, w)
+
+    p.meter(RAM, "Memory", u.memory, 166, w)
+    p.line(234, w)
+    p.meter(DRIVE, "Disk", u.disk, 234, w)
+    p.line(302, w)
+
+    p.sign(NET, 41, 336)
+    let _ = p.say(NORMAL, "Network", TEXT, 330, 120, false, c.dim_text)
+    p.sign(DOWN, TEXT + 7, 347)
+    let _ = p.say(NORMAL, u.down, TEXT + 20, 353, 100, false, c.fg)
+    p.look.box(TEXT + 116, 339, 1, 18, 0, c.dim)
+    p.sign(UP, TEXT + 135, 347)
+    let _ = p.say(NORMAL, u.up, TEXT + 148, 353, 100, false, c.fg)
+    p.line(370, w)
+
+    p.sign(LIST, 33, 396)
+    let _ = p.say(STRONG, "Top 5 Apps", 60, 402, 200, false, c.fg)
+    if u.top.is_empty() { let _ = p.say(NORMAL, "\u{2026}", 76, 436, 100, false, c.dim_text) }
+    for i in 0..u.top.len() {
+        let y = 415 + i.to_i32() * 32
+        let app = "${u.top[i].id}.desktop"
+        let tenths = u.top[i].tenths
+        let at = p.look.icon(app)
+        p.look.canvas.blit(p.look.icons[at].img, px(k, LEFT), px(k, y + 3))
+        let letter = p.look.icons[at].letter.clone()
+        if !letter.is_empty() { p.look.write_centered(letter, LEFT, APP_ICON, y + 21, 0xFFFFFFFF) }
+        let name = p.look.index.name(app)
+        let _ = p.say(NORMAL, name, 60, y + 22, 142, false, c.fg)
+        let (a, b) = (tenths / 10, tenths % 10)
+        let _ = p.say(NORMAL, "$a.$b%", 264, y + 22, 56, true, c.fg)
+        // full at the busiest app, but a nearly idle PC keeps short bars
+        p.fill(280, y + 12, w - 280 - 16, 9, tenths, std.num.max(u.top[0].tenths, 100), c.accent)
+    }
+    p.line(582, w)
+
+    if hover == Spot.Always { p.look.box(8, SWITCH_Y, w - 16, SWITCH_H - 7, 10, c.hover) }
+    p.look.box(LEFT, SWITCH_Y + 12, 52, 28, 14, if always { c.accent } else { c.dim })
+    p.look.box(if always { LEFT + 27 } else { LEFT + 3 }, SWITCH_Y + 15, 22, 22, 11, 0xFFFFFFFF)
+    let _ = p.say(NORMAL, "Always show the taskbar", 86, SWITCH_Y + 32, w - 100, false, c.fg)
+}

@@ -51,7 +51,7 @@ win = "global.get_window_actors().map(a => a.meta_window).find(w => w.title === 
 def at(dx, dy): # moves to a place in the settings window
     r = [int(v) for v in ev(f"(r => [r.x, r.y].join())({win}.get_frame_rect())").strip('"').split(',')]
     move(-3000, -3000); move(r[0] + dx, r[1] + dy); time.sleep(.8)
-def close(): at(355, 25); click()
+def close(): at(391, 26); click()
 area = "String(Main.layoutManager.getWorkAreaForMonitor(0).x)"
 state = f"Main.extensionManager.lookup('blood-taskbar@local').state"
 launch(); time.sleep(1)
@@ -62,10 +62,10 @@ time.sleep(3)
 check('and it stays', x, '"0"')
 move(-3000, 0); move(28, 0); time.sleep(.5); move(400, 0); time.sleep(.8)
 check('until the mouse has been on it', x, '"-56"')
-at(100, 264); check('hidden before the switch is on', x, '"-56"')
+at(100, 615); check('hidden before the switch is on', x, '"-56"')
 click(); check('always show keeps it on screen', x, '"0"'); check('and windows get the space beside it', area, '"56"'); shot('window-always')
 ev('Main.overview.show()'); time.sleep(1); ev('Main.overview.hide()'); time.sleep(1); check('also after the overview', x, '"0"')
-at(100, 264); click(); time.sleep(.5); check('switched off it hides again', x, '"-56"'); check('and gives the space back', area, '"0"')
+at(100, 615); click(); time.sleep(.5); check('switched off it hides again', x, '"-56"'); check('and gives the space back', area, '"0"')
 before = ev(f"String({win}.get_frame_rect().x)")
 at(150, 25); call(*s, 'NotifyPointerButton', V('(ib)', (272, True))); time.sleep(.2)
 for _ in range(5): move(20, 0)

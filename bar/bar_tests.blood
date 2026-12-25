@@ -76,11 +76,11 @@ test "taps are queued, malformed ones ignored" {
 }
 
 test "the settings window knows its close button, title bar and switch" {
-    assert spot_at(370.0, 20.0, 380.0) == Spot.Close
-    assert spot_at(100.0, 20.0, 380.0) == Spot.Drag
-    assert spot_at(100.0, 260.0, 380.0) == Spot.Always
-    assert spot_at(100.0, 100.0, 380.0) == Spot.Nothing
-    assert spot_at(-1.0, -1.0, 380.0) == Spot.Nothing
+    assert spot_at(400.0, 20.0, 420.0) == Spot.Close
+    assert spot_at(100.0, 20.0, 420.0) == Spot.Drag
+    assert spot_at(100.0, 615.0, 420.0) == Spot.Always
+    assert spot_at(100.0, 100.0, 420.0) == Spot.Nothing
+    assert spot_at(-1.0, -1.0, 420.0) == Spot.Nothing
 }
 
 test "usage is read from the kernel's text" {
@@ -92,6 +92,48 @@ test "usage is read from the kernel's text" {
     assert cpu(b, a).percent == -1
     assert ticks("junk").total == 0
     let m = memory("MemTotal:       16777216 kB\nMemFree:  1 kB\nMemAvailable:   12582912 kB\n")
-    assert m.percent == 25 && m.text == "4.0 of 16.0 GB"
+    assert m.percent == 25 && m.text == "4.0 / 16.0 GB"
     assert memory("").percent == -1
+}
+
+test "network traffic and its speed" {
+    let dev = "a | b\n    lo: 500 1 0 0 0 0 0 0 500 1\n  wlan0: 1000 1 0 0 0 0 0 0 200 1 0\n"
+    let t = traffic(dev, ["wlan0"])
+    assert t.down == 1000 && t.up == 200
+    assert rate(12400, 1000000000) == "12.4 KB/s"
+    assert rate(3500000, 1000000000) == "3.5 MB/s"
+    assert rate(0, 0) == "0.0 KB/s"
+}
+
+test "app names come out of systemd's unit names" {
+    assert unit_app("app-gnome-blood\\x2dtaskbar-6447.scope").id == "blood-taskbar"
+    assert unit_app("app-gnome-blood\\x2dtaskbar-6447.scope").pid == "6447"
+    assert unit_app("app-com.t3tools.T3Code-50487.scope").id == "com.t3tools.T3Code"
+    assert unit_app("app-t3code.slice").id == "t3code"
+    assert unit_app("snap.firefox.firefox-1efa5810-803f-42c1-8061-7bf697e121ee.scope").id == "firefox_firefox"
+    assert unit_app("app-dbus\\x2d:1.14\\x2dorg.gnome.Nautilus.slice").id == "org.gnome.Nautilus"
+    assert unit_app("dconf.service").id == ""
+    assert unit_app("snap.x.service").id == ""
+    assert unit_app("").id == ""
+}
+
+test "the busiest apps come first, five at most" {
+    let before: Vec<AppTime> = []
+    let now: Vec<AppTime> = []
+    for i in 0..7u64 {
+        before.push(AppTime { id: "a$i", name: "a$i", used: 1000, pid: "" })
+        now.push(AppTime { id: "a$i", name: "a$i", used: 1000 + i * 10000, pid: "" })
+    }
+    now.push(AppTime { id: "new", name: "new", used: 99999999, pid: "" })
+    let t = top(before, now, 1000000000, 2)
+    assert t.len() == 5
+    assert t[0].id == "a6" && t[0].tenths == 30
+    assert t[4].id == "a2"
+}
+
+test "two entries with one name count as one app" {
+    let all: Vec<AppTime> = []
+    add_time(mut all, AppTime { id: "t3code", name: "T3", used: 5, pid: "" })
+    add_time(mut all, AppTime { id: "com.T3", name: "T3", used: 7, pid: "9" })
+    assert all.len() == 1 && all[0].used == 12 && all[0].pid == "9"
 }

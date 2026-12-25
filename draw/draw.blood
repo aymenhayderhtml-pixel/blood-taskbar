@@ -119,3 +119,31 @@ priv fn blit_mask(mut c: Canvas, mask: [u8], mw: u32, mh: u32, x: i64, y: i64, c
         }
     }
 }
+
+/// Paints a line through `points`, spread evenly over the width, with a tint below it. A point is
+/// the height as a share of `h`, 0 to 1. Colours are premultiplied, `thick` is in pixels.
+pub fn Canvas.graph(mut c: Canvas, points: Vec<f32>, x: i32, y: i32, w: i32, h: i32, thick: f32, line: u32, tint: u32) {
+    if points.len() < 2 || w < 2 || h < 1 { return }
+    let (x0, x1) = clip(x.to_i64(), w.to_i64(), c.w)
+    let (y0, y1) = clip(y.to_i64(), h.to_i64(), c.h)
+    let steps = (points.len() - 1).to_f32()
+    for cx in x0..x1 {
+        let at = (cx - x.to_i64()).to_f32() / (w - 1).to_f32() * steps
+        let i = std.num.min(at.to_u64(), points.len() - 2)
+        let a = points[i]
+        let b = points[i + 1]
+        // keeps the whole line inside the box at 0 and at 1
+        let room = h.to_f32() - thick
+        let mid = y.to_f32() + thick / 2.0 + (1.0 - a - (b - a) * (at - i.to_f32())) * room
+        let slope = (b - a) * room * steps / (w - 1).to_f32()
+        let lean = std.f32.sqrt(1.0 + slope * slope)
+        for cy in y0..y1 {
+            let off = cy.to_f32() + 0.5 - mid
+            let far = if off < 0.0 { -off } else { off }
+            let p = (cy * c.w.to_i64() + cx).to_u64()
+            if off > 0.0 { c.px[p] = over(tint, c.px[p]) }
+            let cover = std.f32.clamp(thick / 2.0 + 0.5 - far / lean, 0.0, 1.0)
+            c.px[p] = over(scale(line, (cover * 255.0 + 0.5).to_u32()), c.px[p])
+        }
+    }
+}
